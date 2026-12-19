@@ -1,0 +1,194 @@
+"""模板参数观感弹窗 UI 回归：滚轮守卫、动态色联动、折叠高阶字段与背景/画布。"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+try:
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLabel
+    HAS_PYSIDE6 = True
+except Exception:  # noqa: BLE001
+    HAS_PYSIDE6 = False
+
+
+def _app():
+    inst = QApplication.instance()
+    return inst or QApplication([])
+
+
+@unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过模板参数弹窗 UI 测试")
+class TemplateStyleDialogUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _app()
+
+    def _make_dialog(self, initial=None):
+        from ui.template_style_dialog import TemplateStyleDialog
+        from core import template_params
+        dlg = TemplateStyleDialog(
+            initial if initial is not None else template_params.default_params(),
+            auto_preview=False)
+        self.addCleanup(dlg._shutdown_preview)
+        self.addCleanup(dlg.close)
+        return dlg
+
+    def test_section_titles_and_sweep_fields_are_reorganized(self) -> None:
+        from core import template_params as tp
+        dlg = self._make_dialog()
+        labels = {w.text() for w in dlg.findChildren(QLabel)}
+        for title in ("阴影 / 外发光层 (shadow)", "未唱底色层 (base)",
+                      "已唱扫色层 (overlay)", "联动开关", "注音阴影层",
+                      "注音未唱层", "注音已唱层", "注音翻译层",
+                      "翻译阴影层 (shadow_trans)", "翻译正文层 (base_trans)",
+                      "Intro 开场", "入场扫光 (sweep)"):
+            self.assertIn(title, labels)
+        general = next(g for g in tp.FIELD_GROUPS if g["page"] == "通用")
+        sections = dlg._sections_for(general)
+        core = {f["key"] for f in sections[0]["fields"]}
+        self.assertEqual(core, {"default_color", "furigana_offset", "base_lighten",
+                                "fade_in_ms", "fade_out_ms"})
+        adv = next(s for s in sections if s.get("collapsible"))
+        self.assertIn("intro_slices", {f["key"] for f in adv["fields"]})
+        self.assertNotIn("sweep_ms", {f["key"] for f in adv["fields"]})
+        fx = next(g for g in tp.FIELD_GROUPS if g["page"] == "开场 / 特效")
+        sweep = next(s for s in dlg._sections_for(fx) if "sweep" in s["title"])
+        self.assertIn("sweep_ms", {f["key"] for f in sweep["fields"]})
+        self.assertIn("hold_ms", {f["key"] for f in sweep["fields"]})
+
+    def test_wheel_over_spin_scrolls_outer_area_without_changing_value(self) -> None:
+        dlg = self._make_dialog()
+        dlg.resize(1100, 680)
+        dlg.show()
+        QTest.qWait(80)
+        dlg.tabs.setCurrentIndex(2)  # 注音：字段多，保证可滚
+        QTest.qWait(30)
+        spin = dlg._editors["furi_shadow_bord"]
+        bar = dlg.tabs.currentWidget().verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        before_value = spin.value()
+        before_scroll = bar.value()
+        pos = QPointF(spin.mapTo(dlg, spin.rect().center()))
+        QTest.wheelEvent(dlg.windowHandle(), pos, QPoint(0, -120))
+        QTest.qWait(40)
+        self.assertEqual(spin.value(), before_value)
+        self.assertGreater(bar.value(), before_scroll)
+
+    def test_all_spinboxes_and_combos_ignore_wheel_value_changes(self) -> None:
+        dlg = self._make_dialog()
+        widgets = list(dlg.findChildren(QAbstractSpinBox)) + list(dlg.findChildren(QComboBox))
+        self.assertGreater(len(widgets), 30)
+        for widget in widgets:
+            before = widget.value() if isinstance(widget, QAbstractSpinBox) else widget.currentIndex()
+            ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
+                             Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+            QApplication.sendEvent(widget, ev)
+            after = widget.value() if isinstance(widget, QAbstractSpinBox) else widget.currentIndex()
+            self.assertEqual(after, before, str(widget))
+        # 背景切换控件也是 QComboBox，且确实有三项
+        self.assertEqual(dlg.cmb_preview_bg.count(), 3)
+
+    def test_dynamic_color_pair_disables_fixed_editor_and_swatch(self) -> None:
+        dlg = self._make_dialog()
+        self.assertEqual(len(dlg._dynamic_pairs), 12)
+        for dyn_key, color_key in dlg._dynamic_pairs.items():
+            check = dlg._dynamic_checks[dyn_key]
+            edit = dlg._editors[color_key]
+            sw = dlg._swatches[color_key]
+            check.setChecked(True)
+            self.assertFalse(edit.isEnabled(), dyn_key)
+            self.assertFalse(sw.isEnabled(), dyn_key)
+            self.assertEqual(sw.text(), "")
+            check.setChecked(False)
+            self.assertTrue(edit.isEnabled(), dyn_key)
+            self.assertTrue(sw.isEnabled(), dyn_key)
+            self.assertNotIn("✓", sw.text())
+
+    def test_advanced_section_collapsed_by_default_and_values_roundtrip(self) -> None:
+        from core import template_params as tp
+        initial = tp.default_params()
+        initial["intro_slices"] = 77
+        initial["left_edge_ratio"] = 0.42
+        initial["secondary_color"] = "&H123456&"
+        dlg = self._make_dialog(initial)
+        self.assertFalse(dlg.advanced_toggle.isChecked())
+        self.assertTrue(dlg.advanced_body.isHidden())
+        self.assertEqual(dlg._editors["intro_slices"].value(), 77)
+        self.assertAlmostEqual(dlg._editors["left_edge_ratio"].value(), 0.42, places=2)
+        dlg._editors["progress_pad_px"].setValue(12)
+        dlg.advanced_toggle.click()
+        self.assertFalse(dlg.advanced_body.isHidden())
+        dlg.advanced_toggle.click()
+        self.assertTrue(dlg.advanced_body.isHidden())
+        dlg.accept()
+        result = dlg.result_params()
+        self.assertEqual(result["intro_slices"], 77)
+        self.assertEqual(result["secondary_color"], "&H123456&")
+        self.assertEqual(result["progress_pad_px"], 12.0)
+        again = self._make_dialog(result)
+        self.assertTrue(again.advanced_body.isHidden())
+        self.assertEqual(again._editors["intro_slices"].value(), 77)
+        self.assertEqual(again._editors["secondary_color"].text(), "&H123456&")
+
+    def test_furigana_link_disables_and_syncs_linked_fields_then_restores(self) -> None:
+        dlg = self._make_dialog()
+        link = dlg._editors["furi_link_main"]
+        self.assertFalse(link.isChecked())
+        dlg._editors["main_shadow_bord"].setValue(22)
+        dlg._editors["main_shadow_blur"].setValue(12)
+        dlg._editors["main_base_bord"].setValue(9)
+        dlg._editors["main_overlay_bord"].setValue(9)
+        link.setChecked(True)
+        self.assertAlmostEqual(dlg._editors["furi_shadow_bord"].value(), 16.0)
+        self.assertAlmostEqual(dlg._editors["furi_shadow_blur"].value(), 8.0)
+        self.assertAlmostEqual(dlg._editors["furi_base_bord"].value(), 6.0)
+        self.assertAlmostEqual(dlg._editors["furi_overlay_bord"].value(), 6.0)
+        for key in ("furi_shadow_bord", "furi_shadow_blur",
+                    "furi_base_bord", "furi_overlay_bord"):
+            self.assertFalse(dlg._editors[key].isEnabled())
+        dlg._editors["main_shadow_bord"].setValue(44)
+        self.assertAlmostEqual(dlg._editors["furi_shadow_bord"].value(), 32.0)
+        link.setChecked(False)
+        # 取消联动后恢复独立值，并重新可编辑
+        self.assertAlmostEqual(dlg._editors["furi_shadow_bord"].value(), 8.0)
+        self.assertTrue(dlg._editors["furi_shadow_bord"].isEnabled())
+        link.setChecked(True)
+        dlg._reset_defaults()
+        self.assertFalse(link.isChecked())
+        self.assertTrue(dlg._editors["furi_shadow_bord"].isEnabled())
+        self.assertAlmostEqual(dlg._editors["furi_shadow_bord"].value(), 8.0)
+
+    def test_preview_background_switch_and_adaptive_16_9_canvas(self) -> None:
+        dlg = self._make_dialog()
+        self.assertEqual(dlg.cmb_preview_bg.currentText(), "深灰")
+        dlg.cmb_preview_bg.setCurrentText("纯黑")
+        self.assertEqual(dlg.preview_canvas._background.name(), "#000000")
+        dlg.cmb_preview_bg.setCurrentText("浅灰")
+        self.assertEqual(dlg.preview_canvas._background.name(), "#e9ecf1")
+        self.assertTrue(dlg.preview_canvas.hasHeightForWidth())
+        self.assertEqual(dlg.preview_canvas.heightForWidth(800), 450)
+        dlg.show()
+        QTest.qWait(80)
+        width = dlg.preview_canvas.width()
+        self.assertGreater(width, 640)
+        self.assertEqual(dlg.preview_canvas.height(),
+                         dlg.preview_canvas.heightForWidth(width))
+        dlg.resize(1100, 680)
+        QTest.qWait(80)
+        self.assertLess(dlg.preview_canvas.width(), width)
+        self.assertEqual(dlg.preview_canvas.height(),
+                         dlg.preview_canvas.heightForWidth(dlg.preview_canvas.width()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,13 +6,19 @@ template.preview_frame（ffmpeg/libass），再显示成一张图。
 """
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
-from . import projects, template
+from . import assfile, projects, template
 
 
 PREVIEW_PLAY_RES = [1920, 1080]
 PREVIEW_AT_MS = 900
+# 预览背景：深灰（原先的 #202020）、纯黑、浅灰，便于检查白描边/投影/外发光。
+PREVIEW_BACKGROUNDS = {"深灰": "202020", "纯黑": "000000", "浅灰": "E9ECF1"}
+PREVIEW_BACKGROUND_DEFAULT = "深灰"
 
 
 def sample_project(*, show_translation: bool = True,
@@ -74,10 +80,56 @@ def preview_params(style: dict | None, *, show_translation: bool = True) -> dict
     }
 
 
+def _background_hex(background: str) -> str:
+    raw = str(background or PREVIEW_BACKGROUND_DEFAULT).strip()
+    raw = PREVIEW_BACKGROUNDS.get(raw, raw).lower()
+    if raw.startswith("0x"):
+        raw = raw[2:]
+    raw = raw.lstrip("#")
+    if not re.fullmatch(r"[0-9a-f]{6}", raw):
+        return PREVIEW_BACKGROUNDS[PREVIEW_BACKGROUND_DEFAULT].lower()
+    return raw
+
+
+def _render_frame(project: dict, workdir: Path, at_ms: int, background: str) -> Path:
+    """仿 template.preview_frame 的空白底帧渲染，但底色可切换。
+
+    合成预览没有真实媒体，直接 ffmpeg lavfi color → libass 一帧。
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("PATH 里找不到 ffmpeg")
+    ass = workdir / "main.ass"
+    play_res = assfile.read_play_res(ass)
+    escaped = (ass.name.replace("\\", r"\\").replace(":", r"\:")
+               .replace("'", r"\'").replace("[", r"\[")
+               .replace("]", r"\]").replace(",", r"\,")
+               .replace(";", r"\;"))
+    sub_vf = (f"subtitles={escaped}:original_size={play_res[0]}x{play_res[1]}"
+              if play_res is not None else f"subtitles={escaped}")
+    sec = (max(0, int(at_ms)) + 200) / 1000.0
+    out = workdir / "preview.jpg"
+    hex_color = _background_hex(background)
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "lavfi",
+           "-i", f"color=c=0x{hex_color}:s=1920x1080:d={sec + 2:.3f}",
+           "-ss", f"{sec:.3f}", "-vf", sub_vf, "-frames:v", "1",
+           "-s", "1280x720", "-q:v", "3", str(out)]
+    try:
+        proc = subprocess.run(cmd, cwd=str(workdir), capture_output=True,
+                              timeout=600, creationflags=getattr(template, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"ffmpeg 预览失败：{exc}") from None
+    if proc.returncode != 0 or not out.is_file():
+        err = template._decode(proc.stderr).strip().splitlines()
+        raise RuntimeError("ffmpeg 预览失败：" + (err[-1] if err else "未知错误"))
+    return out
+
+
 def render_preview(workdir, style: dict | None = None, *,
                    show_translation: bool = True,
-                   multi_singer: bool = True) -> Path:
-    """在 workdir 中生成并返回一张 1280×720 的 PNG/JPEG 预览图。"""
+                   multi_singer: bool = True,
+                   background: str = PREVIEW_BACKGROUND_DEFAULT) -> Path:
+    """在 workdir 中生成并返回一张 1280×720 的 JPEG 预览图。"""
     td = Path(workdir)
     td.mkdir(parents=True, exist_ok=True)
     project = sample_project(show_translation=show_translation,
@@ -89,6 +141,6 @@ def render_preview(workdir, style: dict | None = None, *,
     projects.PROJECTS = td / "preview_projects"
     try:
         template.apply_project(project, td, params)
-        return template.preview_frame(project, td, PREVIEW_AT_MS)
+        return _render_frame(project, td, PREVIEW_AT_MS, background)
     finally:
         projects.PROJECTS = old_projects

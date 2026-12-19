@@ -266,6 +266,19 @@ class TemplatePreviewPipelineTests(unittest.TestCase):
             with Image.open(path) as image:
                 self.assertEqual(image.size, (1280, 720))
 
+    def test_preview_background_choices_render_expected_corner(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, (name, hex_color) in enumerate(
+                    template_preview.PREVIEW_BACKGROUNDS.items()):
+                path = template_preview.render_preview(
+                    Path(tmp) / f"bg{i}", tp.default_params(), background=name)
+                with Image.open(path) as image:
+                    pixel = image.convert("RGB").getpixel((3, 3))
+                expected = tuple(bytes.fromhex(hex_color))
+                self.assertLess(sum(abs(a - b) for a, b in zip(pixel, expected)), 18,
+                                (name, pixel, expected))
+
     def test_sample_project_toggles_translation_and_singer_mode(self):
         a = template_preview.sample_project(show_translation=False,
                                             multi_singer=False)
