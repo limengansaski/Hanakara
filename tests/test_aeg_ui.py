@@ -1795,5 +1795,67 @@ class StyleAndColorUITests(unittest.TestCase):
                 tp.close()
 
 
+@unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过 UI 离屏回归测试")
+class MenuThemeUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _app()
+
+    def test_menu_qss_defines_light_card_theme_for_all_states(self) -> None:
+        from ui import theme
+
+        qss = theme.QSS
+        for token in (
+            "QMenu {",
+            "QMenu::item",
+            "QMenu::item:selected",
+            "QMenu::item:disabled",
+            "QMenu::separator",
+            "QMenu::indicator",
+            "QMenu::indicator:checked",
+            "QMenu::right-arrow",
+            "background-color: #FFFFFF;",
+            "background-color: #EEF4FF;",
+            "color: #A6ABB5;",
+            "__MENU_CHECK__",
+        ):
+            self.assertIn(token, qss)
+
+    def test_menu_prepare_sets_translucent_rounded_window(self) -> None:
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QMenu
+        from ui import theme
+
+        menu = QMenu()
+        theme.prepare_menu(menu)
+        self.assertTrue(menu.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(menu.windowFlags() & Qt.FramelessWindowHint))
+        self.assertTrue(bool(menu.windowFlags() & Qt.NoDropShadowWindowHint))
+        self.assertEqual(
+            menu.palette().color(QPalette.Window),
+            self.app.palette().color(QPalette.Window),
+        )
+        menu.deleteLater()
+
+    def test_menu_filter_covers_standard_text_context_menus(self) -> None:
+        from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
+        from ui import theme
+
+        filt = theme._MenuPolishFilter(self.app)
+        self.app.installEventFilter(filt)
+        try:
+            for widget in (QLineEdit("hello"), QPlainTextEdit("hello")):
+                menu = widget.createStandardContextMenu()
+                menu.ensurePolished()
+                self.assertTrue(menu.testAttribute(Qt.WA_TranslucentBackground))
+                self.assertTrue(
+                    bool(menu.windowFlags() & Qt.NoDropShadowWindowHint)
+                )
+                menu.deleteLater()
+                widget.deleteLater()
+        finally:
+            self.app.removeEventFilter(filt)
+
+
 if __name__ == "__main__":
     unittest.main()

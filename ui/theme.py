@@ -1,8 +1,12 @@
 """Miuix 风格设计系统：色板、字体、QSS。"""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect
+from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QMenu
 
 C = {
     "bg": "#F7F7F9",
@@ -37,12 +41,81 @@ def pick_font(candidates: list[str]) -> str:
     return candidates[-1]
 
 
+def _resource_path(name: str) -> Path:
+    """定位随程序分发的资源文件（兼容 PyInstaller 的 _MEIPASS）。"""
+    roots: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass) / "resources")
+    roots.append(Path(__file__).resolve().parent.parent / "resources")
+    for root in roots:
+        path = root / name
+        if path.is_file():
+            return path
+    return roots[-1] / name
+
+
+def _force_light_color_scheme(app: QApplication) -> None:
+    """Qt 6.8+：固定浅色 colorScheme，避免 windows11 样式跟随系统深色模式。"""
+    hints = app.styleHints()
+    setter = getattr(hints, "setColorScheme", None)
+    scheme = getattr(getattr(Qt, "ColorScheme", None), "Light", None)
+    if setter is not None and scheme is not None:
+        try:
+            setter(scheme)
+        except Exception:  # noqa: BLE001 - 旧平台不支持时保持全局浅色调色板兜底
+            pass
+
+
+def prepare_menu(menu: QMenu) -> None:
+    """给 QMenu 设置透明圆角窗口属性与强制浅色调色板。
+
+    QMenu 的 QSS 圆角只有配合透明窗口才不会在 Windows 上露出黑色四角；
+    同时关闭原生阴影，避免不同系统主题下阴影和圆角叠加产生残影。
+    """
+    if not isinstance(menu, QMenu):
+        return
+    if not menu.testAttribute(Qt.WA_TranslucentBackground):
+        menu.setAttribute(Qt.WA_TranslucentBackground, True)
+    flags = menu.windowFlags()
+    wanted = flags | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+    if wanted != flags and not menu.isVisible():
+        menu.setWindowFlags(wanted)
+    app = QApplication.instance()
+    if app is not None:
+        menu.setPalette(app.palette())
+
+
+class _MenuPolishFilter(QObject):
+    """拦截所有 QMenu（含 QLineEdit/QTextEdit 自带右键菜单）的首次显示前准备。"""
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if isinstance(watched, QMenu):
+            if event.type() == QEvent.Polish:
+                prepare_menu(watched)
+            elif (event.type() == QEvent.Show
+                  and not watched.testAttribute(Qt.WA_TranslucentBackground)):
+                prepare_menu(watched)
+        return super().eventFilter(watched, event)
+
+
+def _install_menu_filter(app: QApplication) -> None:
+    if getattr(app, "_kara_menu_polish_filter", None) is None:
+        filt = _MenuPolishFilter(app)
+        app.installEventFilter(filt)
+        app._kara_menu_polish_filter = filt  # noqa: SLF001 - 保活，防止 Python GC
+    for widget in app.allWidgets():
+        if isinstance(widget, QMenu):
+            prepare_menu(widget)
+
+
 def apply_theme(app: QApplication) -> None:
     family = pick_font(FONT_STACK)
     f = QFont(family, 10)
     f.setHintingPreference(QFont.PreferDefaultHinting)
     f.setStyleStrategy(QFont.PreferAntialias)
     app.setFont(f)
+    _force_light_color_scheme(app)
     # 工作台是固定浅色 UI，不能跟系统深色模式走。Windows 深色模式下
     # QScrollArea viewport / QStackedWidget 会用 palette 的深色底，
     # 卡片之间的留白就会变成 #1E1E1E 黑条。这里强制一套浅色 palette。
@@ -75,7 +148,12 @@ def apply_theme(app: QApplication) -> None:
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         palette.setColor(QPalette.Disabled, role, QColor("#A6ABB5"))
     app.setPalette(palette)
-    app.setStyleSheet(QSS.replace("__FONT__", family).replace("__MONO__", pick_font(MONO_STACK)))
+    _install_menu_filter(app)
+    qss = (QSS.replace("__FONT__", family)
+              .replace("__MONO__", pick_font(MONO_STACK))
+              .replace("__MENU_CHECK__", _resource_path("menu_check.png").as_posix())
+              .replace("__MENU_ARROW__", _resource_path("menu_arrow_right.png").as_posix()))
+    app.setStyleSheet(qss)
 
 
 def shadow(widget, blur: int = 30, dy: int = 10, alpha: int = 20) -> None:
@@ -243,6 +321,85 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: t
 QToolTip {
     background: #2A2F3A; color: #FFFFFF; border: none;
     padding: 6px 8px; border-radius: 8px; font-size: 11.5px;
+}
+
+/* ---------------- 弹出菜单（含输入框自带右键菜单） ---------------- */
+QMenu {
+    background-color: #FFFFFF;
+    color: #1E2430;
+    border: 1px solid #E2E6EE;
+    border-radius: 10px;
+    padding: 6px;
+    margin: 0px;
+    font-family: "__FONT__";
+    font-size: 12.5px;
+}
+QMenu::item {
+    background-color: transparent;
+    color: #1E2430;
+    padding: 7px 28px 7px 12px;
+    margin: 1px 0px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    min-height: 18px;
+}
+QMenu::item:selected {
+    background-color: #EEF4FF;
+    color: #2A6BDB;
+}
+QMenu::item:pressed {
+    background-color: #E2ECFF;
+    color: #1F5FCB;
+}
+QMenu::item:disabled {
+    background-color: transparent;
+    color: #A6ABB5;
+}
+QMenu::item:disabled:selected {
+    background-color: transparent;
+    color: #A6ABB5;
+}
+QMenu::separator {
+    height: 1px;
+    background-color: #EAEDF3;
+    margin: 5px 8px;
+}
+QMenu::indicator {
+    width: 14px;
+    height: 14px;
+    margin-left: 6px;
+    margin-right: 2px;
+}
+QMenu::indicator:unchecked {
+    background-color: #FFFFFF;
+    border: 1px solid #D5DAE3;
+    border-radius: 4px;
+}
+QMenu::indicator:unchecked:hover {
+    border-color: #B9C6DF;
+}
+QMenu::indicator:unchecked:disabled {
+    background-color: #F5F6F8;
+    border-color: #E2E6EE;
+}
+QMenu::indicator:checked {
+    background-color: #3482FF;
+    border: 1px solid #3482FF;
+    border-radius: 4px;
+    image: url("__MENU_CHECK__");
+}
+QMenu::indicator:checked:disabled {
+    background-color: #D5DAE3;
+    border-color: #D5DAE3;
+}
+QMenu::right-arrow {
+    width: 12px;
+    height: 12px;
+    margin-right: 8px;
+    image: url("__MENU_ARROW__");
+}
+QMenu::right-arrow:disabled {
+    image: none;
 }
 
 /* ---------------- 首页 / 项目卡 ---------------- */
