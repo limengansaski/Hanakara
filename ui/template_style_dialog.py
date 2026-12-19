@@ -1,17 +1,18 @@
-"""模板参数可视化编辑器 + 实时预览（1080p 基准）。
+"""模板参数可视化编辑器 + 动态循环预览（1080p 基准）。
 
 所有编辑值均按 1080p 填写；预览用真实 aegisub-cli → main.ass → ffmpeg/libass
-管线渲染 1920×1080 PlayRes 的合成歌词，并按右侧宽度等比放大。
+管线渲染 1920×1080 PlayRes 的合成歌词，输出 960×540/30fps 循环 MP4，
+并按右侧宽度等比放大。
 """
 from __future__ import annotations
 
 import copy
-import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QColorDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
@@ -21,16 +22,18 @@ from PySide6.QtWidgets import (
 from core import colors, template_params, template_preview
 from . import dialogs
 from .miuix import MiuixCheckBox, MiuixDoubleSpinBox, MiuixSpinBox
+from .style_creator import _LayoutPreviewCanvas, _remove_preview_dir
 from .widgets import Segmented, button
 
 
-class _PreviewCanvas(QWidget):
-    """16:9 自适应预览画布：随右侧区域宽度放大，背景可切深灰/纯黑/浅灰。"""
+class _PreviewCanvas(_LayoutPreviewCanvas):
+    """16:9 自适应动态预览画布。"""
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self._pixmap = QPixmap()
-        self._message = "正在准备预览…"
+        super().__init__(parent, compact=False)
+        self._message = "正在准备动态预览…"
+        self._busy = False
+        self._busy_message = "渲染中…"
         self._background = QColor("#" + template_preview.PREVIEW_BACKGROUNDS.get(
             template_preview.PREVIEW_BACKGROUND_DEFAULT, "4A4F57"))
         self.setMinimumWidth(360)
@@ -38,6 +41,7 @@ class _PreviewCanvas(QWidget):
         sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
+        self.playbackFailed.connect(self._on_playback_failed)
 
     def sizeHint(self) -> QSize:
         return QSize(720, 405)
@@ -54,18 +58,48 @@ class _PreviewCanvas(QWidget):
         if wanted != self.height():
             self.setFixedHeight(wanted)
 
-    def set_preview(self, pixmap: QPixmap) -> None:
-        self._pixmap = QPixmap(pixmap)
+    def set_video(self, path) -> None:
         self._message = ""
-        self.update()
+        self._busy = False
+        super().set_video(path)
 
     def clear_preview(self, message: str = "") -> None:
-        self._pixmap = QPixmap()
-        self._message = message or "正在准备 1080p 实时预览…"
+        self.clear_video()
+        self._image = None
+        self._busy = False
+        self._message = message or "正在准备动态预览…"
+        self.update()
+
+    def set_busy(self, busy: bool, message: str = "渲染中…") -> None:
+        self._busy = bool(busy)
+        self._busy_message = message or "渲染中…"
         self.update()
 
     def set_background(self, color) -> None:
         self._background = QColor(color)
+        self.update()
+
+    def _on_playback_failed(self, message: str) -> None:
+        self._video_path = ""
+        self._image = None
+        self._busy = False
+        self._message = "动态预览播放失败\n" + (message or "无法解码预览视频")
+        self.update()
+
+    def release_player(self) -> None:
+        """停止播放并释放 QMediaPlayer/QVideoSink（关闭弹窗时调用）。"""
+        self.clear_video()
+        self._image = None
+        player, sink = self._player, self._sink
+        self._player = self._sink = None
+        if player is not None:
+            try:
+                player.setVideoOutput(None)
+            except (TypeError, RuntimeError):
+                pass
+            player.deleteLater()
+        if sink is not None:
+            sink.deleteLater()
         self.update()
 
     def _fit_rect(self) -> QRect:
@@ -77,14 +111,30 @@ class _PreviewCanvas(QWidget):
         painter = QPainter(self)
         painter.fillRect(self.rect(), self._background)
         content = self._fit_rect()
-        if self._pixmap.isNull():
+        image = self._image
+        has_image = image is not None and not image.isNull()
+        if has_image:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawImage(content, image)
+        else:
             painter.setPen(QColor("#C7CBD3") if self._background.lightness() < 128
                            else QColor("#3D4858"))
-            painter.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap,
-                             self._message)
-        else:
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            painter.drawPixmap(content, self._pixmap)
+            message = self._busy_message if self._busy else self._message
+            painter.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, message)
+        if self._busy and has_image:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            font = painter.font()
+            font.setBold(True)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            bw = fm.horizontalAdvance(self._busy_message) + 24
+            bh = fm.height() + 12
+            badge = QRect(content.right() - bw - 10, content.top() + 10, bw, bh)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(20, 25, 34, 205))
+            painter.drawRoundedRect(badge, 9, 9)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(badge, Qt.AlignCenter, self._busy_message)
         painter.setPen(QColor("#D6DCE7") if self._background.lightness() < 128
                        else QColor("#C6CDD8"))
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
@@ -103,19 +153,39 @@ class _PreviewWorker(QThread):
         self.multi_singer = multi_singer
         self.background = background
         self.preview_texts = copy.deepcopy(preview_texts or {})
-        self.workdir = workdir
+        self.workdir = Path(workdir)
+        self._cancel_event = threading.Event()
+        self._proc_lock = threading.Lock()
+        self._procs: list = []
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+        with self._proc_lock:
+            procs = list(self._procs)
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except OSError:
+                pass
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self):  # noqa: D401
         try:
-            path = template_preview.render_preview(
+            result = template_preview.render_animation(
                 self.workdir, self.style,
                 show_translation=self.show_translation,
                 multi_singer=self.multi_singer,
                 background=self.background,
-                preview_texts=self.preview_texts)
-            self.rendered.emit(self.seq, str(path), "")
+                preview_texts=self.preview_texts,
+                cancelled=self.is_cancelled,
+                proc_lock=self._proc_lock, procs=self._procs)
+            self.rendered.emit(self.seq, str(result["video"]), "")
         except Exception as exc:  # noqa: BLE001
-            self.rendered.emit(self.seq, "", str(exc))
+            self.rendered.emit(self.seq, "", "" if self.is_cancelled() else str(exc))
+
 
 
 _FURI_LINK_KEYS = ("furi_shadow_bord", "furi_shadow_blur",
@@ -126,6 +196,15 @@ _PAGE_CORE_KEYS = ("default_color", "furigana_offset", "base_lighten",
 _PAGE_ADVANCED_KEYS = ("intro_slices", "grad_slices", "left_edge_ratio",
                        "right_edge_ratio", "wipe_right_px", "wipe_left_px",
                        "line_scroll_px", "progress_pad_px", "secondary_color")
+
+_DETACHED_PREVIEW_WORKERS: list["_PreviewWorker"] = []
+
+
+def _forget_detached_preview_worker(worker) -> None:
+    try:
+        _DETACHED_PREVIEW_WORKERS.remove(worker)
+    except ValueError:
+        pass
 
 
 class TemplateStyleDialog(dialogs.MiuixDialog):
@@ -159,6 +238,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self._pending_preview: tuple | None = None
         self._preview_seq = 0
         self._closed = False
+        self._active_preview_path: Path | None = None
 
         self._params = template_params.normalize_params(initial)
         self._preview_timer = QTimer(self)
@@ -684,6 +764,10 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             bool(self.chk_multi_singer.isChecked()),
             str(self.bg_seg.current()),
             self._preview_texts())
+        worker = self._preview_worker
+        if worker is not None:
+            worker.cancel()
+        self.preview_canvas.set_busy(True)
         self._start_preview_worker()
 
     def _preview_texts(self) -> dict:
@@ -701,41 +785,83 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         worker.finished.connect(worker.deleteLater)
         self._preview_worker = worker
         worker.start()
+        self.preview_canvas.set_busy(True)
+
+    def _clear_active_preview(self) -> None:
+        old = self._active_preview_path
+        self._active_preview_path = None
+        if old is not None:
+            self.preview_canvas.clear_video()
+            _remove_preview_dir(old.parent)
 
     def _on_preview_rendered(self, seq: int, path: str, error: str) -> None:
-        worker = self._preview_worker
-        self._preview_worker = None
-        if worker is not None:
-            worker.wait(1000)
         if self._closed:
             return
+        worker = self._preview_worker
+        if worker is None:
+            return
+        self._preview_worker = None
+        if worker.isRunning():
+            worker.wait(1000)
+        workdir = Path(worker.workdir)
         if seq == self._preview_seq:
-            if error or not path:
+            if error:
+                self._clear_active_preview()
                 self.preview_canvas.clear_preview(
-                    "预览渲染失败（不影响保存参数）\n" + (error or "未知错误")[:500])
+                    "动态预览渲染失败（不影响保存参数）\n" + error[:500])
+                _remove_preview_dir(workdir)
+            elif not path:
+                # 已被新请求取消的当前任务：不覆盖画布，继续等待 pending。
+                if self._pending_preview is None:
+                    self.preview_canvas.set_busy(False)
+                _remove_preview_dir(workdir)
             else:
-                pix = QPixmap(path)
-                if pix.isNull():
-                    self.preview_canvas.clear_preview("预览图片读取失败")
+                video = Path(path)
+                if video.is_file():
+                    old = self._active_preview_path
+                    self.preview_canvas.set_video(video)
+                    self._active_preview_path = video
+                    self.preview_canvas.set_busy(False)
+                    if old is not None and old != video:
+                        _remove_preview_dir(old.parent)
                 else:
-                    self.preview_canvas.set_preview(pix)
-        try:
-            shutil.rmtree(self._preview_root / f"r{seq}", ignore_errors=True)
-        except OSError:
-            pass
+                    self._clear_active_preview()
+                    self.preview_canvas.clear_preview("动态预览文件不存在")
+                    _remove_preview_dir(workdir)
+        else:
+            active = self._active_preview_path
+            if active is None or active.parent != workdir:
+                _remove_preview_dir(workdir)
         self._start_preview_worker()
 
     # ------------------------------------------------------------ 结束
     def _shutdown_preview(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         self._preview_timer.stop()
         self._pending_preview = None
         self._preview_seq += 1
         worker = self._preview_worker
         self._preview_worker = None
-        if worker is not None and worker.isRunning():
-            worker.wait(5000)
-        shutil.rmtree(self._preview_root, ignore_errors=True)
+        if worker is not None:
+            worker.cancel()
+            if worker.isRunning() and not worker.wait(3000):
+                try:
+                    worker.rendered.disconnect(self._on_preview_rendered)
+                except (RuntimeError, TypeError):
+                    pass
+                worker.setParent(None)
+                _DETACHED_PREVIEW_WORKERS.append(worker)
+                worker.finished.connect(
+                    lambda w=worker: _forget_detached_preview_worker(w))
+                root = self._preview_root
+                worker.finished.connect(lambda p=root: _remove_preview_dir(p))
+        self._active_preview_path = None
+        canvas = getattr(self, "preview_canvas", None)
+        if canvas is not None:
+            canvas.release_player()
+        _remove_preview_dir(self._preview_root)
 
     def accept(self) -> None:  # noqa: D401
         for key, widget in self._editors.items():

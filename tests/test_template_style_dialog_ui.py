@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -282,6 +283,106 @@ class TemplateStyleDialogUITests(unittest.TestCase):
             for field in section["fields"]:
                 self.assertNotIn("color", field["key"])
                 self.assertNotIn("follow_singer", field["key"])
+
+
+    def test_preview_canvas_reuses_video_loop_component_and_shows_busy(self):
+        from ui.style_creator import _LayoutPreviewCanvas
+        dlg = self._make_dialog()
+        self.assertIsInstance(dlg.preview_canvas, _LayoutPreviewCanvas)
+        self.assertFalse(dlg.preview_canvas._busy)
+        dlg.preview_canvas.set_busy(True)
+        self.assertTrue(dlg.preview_canvas._busy)
+        self.assertIn("渲染中", dlg.preview_canvas._busy_message)
+        dlg.preview_canvas.set_busy(False)
+        self.assertFalse(dlg.preview_canvas._busy)
+
+    def test_shutdown_releases_player_and_removes_preview_temp_files(self):
+        from unittest import mock
+        dlg = self._make_dialog()
+        root = dlg._preview_root
+        (root / "leftover.tmp").write_text("stale", encoding="utf-8")
+        with mock.patch.object(dlg.preview_canvas, "release_player") as release:
+            dlg._shutdown_preview()
+            release.assert_called_once_with()
+        self.assertFalse(root.exists())
+        self.assertIsNone(dlg._active_preview_path)
+        # 关闭/accept/closeEvent 可能重复调用：必须幂等。
+        dlg._shutdown_preview()
+
+    def test_new_request_cancels_stale_worker_and_discards_old_result(self):
+        from ui import template_style_dialog as tsd
+
+        class _Signal:
+            def __init__(self):
+                self.slots = []
+
+            def connect(self, slot):
+                self.slots.append(slot)
+
+            def emit(self, *args):
+                for slot in list(self.slots):
+                    slot(*args)
+
+        class _FakeWorker:
+            def __init__(self, seq, style, show_translation, multi_singer,
+                         background, preview_texts, workdir, parent=None):
+                self.seq = seq
+                self.workdir = Path(workdir)
+                self.cancelled = False
+                self.started = False
+                self.rendered = _Signal()
+                self.finished = _Signal()
+
+            def start(self):
+                self.started = True
+
+            def cancel(self):
+                self.cancelled = True
+
+            def isRunning(self):
+                return False
+
+            def wait(self, _ms=0):
+                return True
+
+            def deleteLater(self):
+                pass
+
+        dlg = self._make_dialog()
+        dlg.preview_canvas.set_video = mock.Mock()
+        with mock.patch.object(tsd, "_PreviewWorker", _FakeWorker):
+            dlg._request_preview()
+            first = dlg._preview_worker
+            self.assertEqual(first.seq, 1)
+            self.assertTrue(first.started)
+            self.assertTrue(dlg.preview_canvas._busy)
+            first.workdir.mkdir(parents=True, exist_ok=True)
+            stale = first.workdir / "preview.mp4"
+            stale.write_bytes(b"stale video")
+
+            dlg._request_preview()
+            self.assertTrue(first.cancelled)
+            self.assertIs(dlg._preview_worker, first)
+            self.assertEqual(dlg._pending_preview[0], 2)
+            # 旧任务回传的成功路径必须被丢弃，并立刻启动最新 pending。
+            dlg._on_preview_rendered(first.seq, str(stale), "")
+            self.assertFalse(first.workdir.exists())
+            dlg.preview_canvas.set_video.assert_not_called()
+            second = dlg._preview_worker
+            self.assertIsNot(second, first)
+            self.assertEqual(second.seq, 2)
+            self.assertTrue(second.started)
+            self.assertTrue(dlg.preview_canvas._busy)
+
+            second.workdir.mkdir(parents=True, exist_ok=True)
+            video = second.workdir / "preview.mp4"
+            video.write_bytes(b"fresh video")
+            dlg._on_preview_rendered(second.seq, str(video), "")
+            self.assertEqual(dlg._active_preview_path, video)
+            dlg.preview_canvas.set_video.assert_called_once_with(video)
+            self.assertFalse(dlg.preview_canvas._busy)
+            self.assertIsNone(dlg._preview_worker)
+
 
 
 if __name__ == "__main__":

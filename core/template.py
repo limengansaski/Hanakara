@@ -1745,7 +1745,8 @@ def _apply_furigana_offset(doc: assfile.AssFile, params: dict, log) -> int | Non
     return offset if updated else None
 
 
-def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
+def _merge(project: dict, params: dict, log, *,
+           bindings: dict | None = None) -> tuple[assfile.AssFile, dict]:
     params = effective_params(params)
     template_path = Path(params.get("template") or builtin_template())
     if not template_path.is_file():
@@ -1780,7 +1781,8 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     if not rows:
         raise TemplateError("④ 时轴里没有可用的歌词行")
     converted, intros = interleave_rows(
-        rows, params, page_style_groups=(project or {}).get("page_style_groups"))
+        rows, params, bindings=bindings,
+        page_style_groups=(project or {}).get("page_style_groups"))
     used_main_styles = {str(ev.get("style") or "").strip()
                         for ev in converted if str(ev.get("style") or "").strip()}
     dialogues = []
@@ -1996,7 +1998,8 @@ def _validate(main_path: Path, log) -> dict:
 
 # ---------------------------------------------------------------- 主流程
 def apply_project(project: dict, workdir: Path, params: dict | None = None,
-                  progress=None, log=None, cancelled=None) -> dict:
+                  progress=None, log=None, cancelled=None, *,
+                  bindings: dict | None = None) -> dict:
     """跑 ⑤ 全流程，返回 {"meta": ..., "ass": "main.ass"}。"""
     params = effective_params(params)
     workdir = Path(workdir)
@@ -2014,7 +2017,7 @@ def apply_project(project: dict, workdir: Path, params: dict | None = None,
 
     progress(5, "合并模板")
     merged = workdir / "merged.ass"
-    doc, stats = _merge(project, params, log)
+    doc, stats = _merge(project, params, log, bindings=bindings)
     assfile.save(doc, merged)
     log(f"已写 {merged.name}：{len(doc.styles)} 个样式 / {len(doc.events)} 条事件")
     if cancelled():

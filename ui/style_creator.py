@@ -28,7 +28,8 @@ except Exception:  # noqa: BLE001
     _HAS_MULTIMEDIA = False
 
 from core import (
-    assfile, preview as preview_core, settings, styles as style_lib,
+    assfile, preview as preview_core, preview_encode as preview_encode_core,
+    settings, styles as style_lib,
     template as template_core, template_library, timing as timing_core,
 )
 from . import dialogs
@@ -70,16 +71,8 @@ _GROUP_LABELS = {
     _GROUP_NO_TRANS: _TRANS_OFF,
     _GROUP_WITH_TRANS: _TRANS_ON,
 }
-_ENCODER_LABELS = {"nvenc": "NVENC", "amf": "AMD AMF", "cpu": "CPU"}
-_PREVIEW_ENCODER_ARGS = {
-    "cpu": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-            "-pix_fmt", "yuv420p"],
-    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr",
-              "-cq", "20", "-b:v", "0", "-pix_fmt", "yuv420p"],
-    "amf": ["-c:v", "h264_amf", "-quality", "speed", "-rc", "qvbr",
-            "-qvbr_quality_level", "20", "-b:v", "10M",
-            "-pix_fmt", "yuv420p"],
-}
+_PREVIEW_ENCODER_ARGS = preview_encode_core.PREVIEW_ENCODER_ARGS
+_ENCODER_LABELS = preview_encode_core.ENCODER_LABELS
 
 DEFAULT_TEST_MAIN_1 = "{君|きみ}の{声|こえ}が{聞|き}こえる"
 DEFAULT_TEST_MAIN_2 = "{明日|あした}へ{歌|うた}を{届|とど}けよう"
@@ -90,36 +83,19 @@ _FURI_GROUP_RE = re.compile(r"\{([^{}|]+)\|([^{}|]+)\}")
 
 
 def _preview_encoder() -> str:
-    """读取设置中的默认编码器；仅 CPU 设备设置时强制 CPU。"""
-    try:
-        selected = str(settings.load_render_defaults().get("encoder") or "cpu").strip().lower()
-        vendor, _index = settings.parse_gpu_device(settings.load_gpu_device())
-    except Exception:  # noqa: BLE001
-        return "cpu"
-    if vendor == "cpu" or selected not in ("nvenc", "amf"):
-        return "cpu"
-    return selected
+    """复用统一编码器探测（仅 CPU 设备设置时强制 CPU）。"""
+    return preview_encode_core.preview_encoder()
 
 
 def _preview_encoder_args(encoder: str) -> list[str]:
-    return list(_PREVIEW_ENCODER_ARGS.get(encoder, _PREVIEW_ENCODER_ARGS["cpu"]))
+    return preview_encode_core.encoder_args(encoder)
 
 
 def _run_preview_encoders(primary: str, attempt, *,
                           cancelled=None, fallback=None) -> bool:
     """先试显卡编码，失败后只回退一次 CPU。"""
-    first = primary if primary in ("nvenc", "amf") else "cpu"
-    order = [first] if first == "cpu" else [first, "cpu"]
-    for encoder in order:
-        if cancelled is not None and cancelled():
-            return False
-        if attempt(encoder):
-            return True
-        if cancelled is not None and cancelled():
-            return False
-        if encoder != "cpu" and fallback is not None:
-            fallback(encoder)
-    return False
+    return preview_encode_core.run_preview_encoders(
+        primary, attempt, cancelled=cancelled, fallback=fallback)
 
 
 def _is_kana(ch: str) -> bool:
@@ -215,17 +191,8 @@ def _preview_line_text(units: list[str], k: int, fill_ms: int) -> str:
 
 def _preview_chunks(start_frame: int, n_frames: int,
                     parts: int = _PREVIEW_PARTS) -> list[tuple[int, int]]:
-    """按帧切分预览渲染任务。"""
-    n_frames = max(1, int(n_frames))
-    parts = max(1, min(int(parts), n_frames))
-    base, extra = divmod(n_frames, parts)
-    chunks: list[tuple[int, int]] = []
-    cursor = int(start_frame)
-    for index in range(parts):
-        count = base + (1 if index < extra else 0)
-        chunks.append((cursor, count))
-        cursor += count
-    return chunks
+    """按帧切分预览渲染任务 → core.preview_encode。"""
+    return preview_encode_core.preview_chunks(start_frame, n_frames, parts)
 
 
 def _preview_filter(start_frame: int, n_frames: int) -> str:
@@ -607,77 +574,15 @@ class _RealPreviewWorker(QThread):
 
     def _encode_chunks(self, ff: str, tmp_dir: Path, start_frame: int,
                        n_frames: int, video_path: Path, encoder: str) -> bool:
-        fps = _PREVIEW_FPS
-        chunks = _preview_chunks(start_frame, n_frames)
-        encoder_args = _preview_encoder_args(encoder)
-        commands: list[list[str]] = []
-        for index, (chunk_start, chunk_frames) in enumerate(chunks):
-            input_s = (chunk_start + chunk_frames) / fps + 0.15
-            commands.append([
-                ff, "-y", "-v", "error", "-f", "lavfi", "-i",
-                f"color=c=#181C24:s={_PREVIEW_W}x{_PREVIEW_H}:r={fps}:d={input_s:.3f}",
-                "-vf", _preview_filter(chunk_start, chunk_frames),
-                "-frames:v", str(chunk_frames),
-                "-an", "-sn",
-                *encoder_args,
-                f"part_{encoder}_{index}.mp4",
-            ])
-        procs: list[tuple[subprocess.Popen, int]] = []
-
-        def _cleanup_procs() -> None:
-            for p, _idx in procs:
-                try:
-                    if p.poll() is None:
-                        p.kill()
-                    p.communicate(timeout=2)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-
-        for index, command in enumerate(commands):
-            if self._cancelled:
-                _cleanup_procs()
-                return False
-            proc = subprocess.Popen(
-                command, cwd=str(tmp_dir),
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                creationflags=_CREATE_NO_WINDOW)
-            with self._proc_lock:
-                self._procs.append(proc)
-            procs.append((proc, index))
-            if self._cancelled:
-                _cleanup_procs()
-                return False
-        errors: list[str] = []
-        for proc, index in procs:
-            try:
-                _out, err = proc.communicate(timeout=180)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                errors.append(f"分块 {index} 超时")
-                continue
-            if proc.returncode != 0:
-                text = err.decode("utf-8", "replace").strip()
-                errors.append(text[-200:] or f"分块 {index} 失败")
-        if self._cancelled or errors:
-            return False
-        parts_list = tmp_dir / f"parts_{encoder}.txt"
-        parts_list.write_text(
-            "\n".join(
-                f"file 'part_{encoder}_{index}.mp4'"
-                for index in range(len(chunks))),
-            encoding="utf-8")
-        res_concat = subprocess.run(
-            [ff, "-y", "-v", "error", "-f", "concat", "-safe", "0",
-             "-i", str(parts_list), "-c", "copy", "-movflags", "+faststart",
-             str(video_path)],
-            cwd=str(tmp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            creationflags=_CREATE_NO_WINDOW, timeout=60,
+        return preview_encode_core.encode_preview_chunks(
+            ff, tmp_dir, start_frame, n_frames, video_path, encoder,
+            source_width=_PREVIEW_W, source_height=_PREVIEW_H, fps=_PREVIEW_FPS,
+            filter_for_chunk=_preview_filter,
+            background="#181C24", parts=_PREVIEW_PARTS,
+            cancelled=lambda: self._cancelled,
+            proc_lock=self._proc_lock, procs=self._procs,
         )
-        if self._cancelled:
-            return False
-        return (res_concat.returncode == 0 and video_path.is_file()
-                and video_path.stat().st_size > 0)
+
 
 
 class _LayoutPreviewCanvas(QWidget):

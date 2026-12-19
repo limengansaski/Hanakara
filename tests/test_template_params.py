@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import copy
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -427,6 +429,144 @@ class TemplatePreviewTextTests(unittest.TestCase):
             return tuple(int(bg[name][i:i + 2], 16) for i in (0, 2, 4))
         self.assertGreater(sum(abs(a - b) for a, b in zip(rgb("深灰"), rgb("纯黑"))), 100)
         self.assertGreater(sum(abs(a - b) for a, b in zip(rgb("浅灰"), rgb("深灰"))), 100)
+
+
+class TemplateAnimationTimelineTests(unittest.TestCase):
+    @staticmethod
+    def _unit_tags(text: str) -> list[tuple[int, str]]:
+        # 只统计后面真正跟着歌词文本的 k；开头的预卷、结尾的 200ms 尾巴不算单元。
+        return [(int(k), body) for k, body in
+                re.findall(r"\{\\k(\d+)\}([^{}]*)", text or "") if body]
+
+    def test_k1_k2_stagger_and_loop_duration(self):
+        built = template_preview.build_animation_timeline(tp.default_params())
+        phases = built["phases"]
+        self.assertEqual([e.style for e in built["main_events"]], ["K1", "K2"])
+        self.assertEqual(phases["K1"]["event_start"], 0)
+        self.assertGreater(phases["K1"]["sweep_start"], 0)
+        self.assertEqual(phases["K2"]["event_start"], phases["K1"]["sweep_start"])
+        # K2 已经在下方淡入等待时，K1 远未扫完；K2 的逐字扫色还要更晚才开始。
+        self.assertLess(phases["K2"]["event_start"], phases["K1"]["sweep_end"])
+        self.assertLess(phases["K2"]["sweep_start"], phases["K1"]["sweep_end"])
+        self.assertLess(phases["K2"]["event_start"], phases["K2"]["sweep_start"])
+        self.assertEqual(built["overlap_ms"],
+                         phases["K1"]["sweep_end"] - phases["K2"]["sweep_start"])
+        self.assertTrue(4000 <= built["duration_ms"] <= 6000)
+        self.assertEqual(built["fps"], 30)
+        self.assertEqual((built["width"], built["height"]), (960, 540))
+        self.assertEqual(built["params"]["advance"], phases["K1"]["sweep_start"])
+        self.assertTrue(built["params"]["sweep"])
+
+    def test_uniform_karaoke_tags_cover_main_units_and_furigana(self):
+        built = template_preview.build_animation_timeline(tp.default_params())
+        k1, k2 = built["main_events"]
+        k1_tags = self._unit_tags(k1.text)
+        k2_tags = self._unit_tags(k2.text)
+        self.assertEqual([k for k, _ in k1_tags], [built["k_cs"]] * 3)
+        self.assertEqual([k for k, _ in k2_tags], [built["k_cs"]] * 4)
+        self.assertEqual([body for _, body in k1_tags],
+                         ["星|ほし", "の", "空|そら"])
+        self.assertEqual([body for _, body in k2_tags],
+                         ["君|きみ", "を", "呼|よ", "ぶ"])
+        # 单元时长之和恰好覆盖该行的逐字扫色窗口。
+        self.assertEqual(sum(k * 10 for k, _ in k1_tags),
+                         built["phases"]["K1"]["sweep_end"]
+                         - built["phases"]["K1"]["sweep_start"])
+        self.assertEqual(sum(k * 10 for k, _ in k2_tags),
+                         built["phases"]["K2"]["sweep_end"]
+                         - built["phases"]["K2"]["sweep_start"])
+        # 预卷/尾巴的 \k 不能误当成单元：K1 1100ms、K2 900ms 的等待使用空标签。
+        self.assertTrue(k1.text.startswith(r"{\k110}{\-星乃;月音}"))
+        self.assertTrue(k2.text.startswith(r"{\k90}{\-星乃;月音}"))
+
+    def test_translation_rows_sync_with_main_and_keep_multi_singer_tags(self):
+        built = template_preview.build_animation_timeline(tp.default_params())
+        main = built["main_events"]
+        trans = built["translation_events"]
+        self.assertEqual([e.style for e in trans], ["K1翻译", "K2翻译"])
+        for main_ev, trans_ev in zip(main, trans):
+            self.assertEqual((trans_ev.start, trans_ev.end),
+                             (main_ev.start, main_ev.end))
+            self.assertIn("星乃;月音", trans_ev.text)
+        for main_ev in main:
+            self.assertIn("星乃;月音", main_ev.text)
+        self.assertEqual(len(re.findall(r"\{\\k3\}", trans[0].text)),
+                         len(template_preview.DEFAULT_PREVIEW_TEXTS["line1_translation"]))
+        self.assertEqual(len(re.findall(r"\{\\k3\}", trans[1].text)),
+                         len(template_preview.DEFAULT_PREVIEW_TEXTS["line2_translation"]))
+
+    def test_translation_and_multi_singer_toggles(self):
+        built = template_preview.build_animation_timeline(
+            tp.default_params(), show_translation=False, multi_singer=False)
+        self.assertEqual(built["translation_events"], [])
+        self.assertIn(r"{\-星乃}", built["main_events"][0].text)
+        self.assertNotIn("月音", built["main_events"][0].text)
+        self.assertFalse(any(e.style.endswith("翻译") for e in built["events"]))
+        self.assertGreaterEqual(built["duration_ms"], 4000)
+
+    def test_custom_texts_are_split_into_equal_karaoke_units(self):
+        texts = {"line1_main": "テスト", "line1_translation": "测试",
+                 "line2_main": "あいうえお", "line2_translation": "甲乙"}
+        built = template_preview.build_animation_timeline(
+            tp.default_params(), preview_texts=texts)
+        tags1 = self._unit_tags(built["main_events"][0].text)
+        tags2 = self._unit_tags(built["main_events"][1].text)
+        self.assertEqual(len(tags1), 3)
+        self.assertEqual(len(tags2), 5)
+        self.assertEqual({k for k, _ in tags1 + tags2}, {built["k_cs"]})
+        self.assertEqual([body for _, body in tags2], list("あいうえお"))
+        self.assertEqual(sum(k * 10 for k, _ in tags2), 2000)
+
+    def test_animation_filter_renders_1080p_ass_at_960x540_30fps(self):
+        vf = template_preview._animation_filter(
+            "main.ass", 30, 60, source_width=1920, source_height=1080,
+            width=960, height=540, fps=30)
+        self.assertIn("trim=start=1.000000:end=3.000000,", vf)
+        self.assertIn("subtitles=main.ass:original_size=1920x1080", vf)
+        self.assertIn("fps=30", vf)
+        self.assertIn("scale=960:540", vf)
+
+
+@unittest.skipUnless(template.toolchain_info().get("ok") and shutil.which("ffmpeg"),
+                     "需要 aegisub-cli/automation 与 ffmpeg 才能跑动态预览")
+class TemplateAnimationRenderTests(unittest.TestCase):
+    def test_real_animation_pipeline_uses_custom_params_and_makes_loopable_mp4(self):
+        style = tp.default_params()
+        style.update({"fade_in_ms": 310, "fade_out_ms": 420,
+                      "sweep_ms": 460, "hold_ms": 280,
+                      "main_shadow_bord": 20.0, "main_base_bord": 7.0,
+                      "main_shadow_blur": 9.0})
+        with tempfile.TemporaryDirectory() as tmp:
+            result = template_preview.render_animation(
+                Path(tmp), style, encoder="cpu", show_translation=True,
+                multi_singer=True)
+            video = Path(result["video"])
+            self.assertTrue(video.is_file())
+            self.assertGreater(video.stat().st_size, 10000)
+            self.assertEqual((result["width"], result["height"], result["fps"]),
+                             (960, 540, 30))
+            self.assertEqual(result["frames"], result["duration_ms"] * 30 // 1000)
+            self.assertTrue(4000 <= result["duration_ms"] <= 6000)
+            merged = assfile.load(Path(tmp) / "merged.ass")
+            source = "\n".join(e.text for e in merged.events if e.comment)
+            self.assertIn(r"\fad(310,420)", source)
+            self.assertIn("sweep_char(line, $center, 460, 280)", source)
+            self.assertIn(r"\bord20", source)
+            self.assertIn(r"\bord7", source)
+            main = assfile.load(Path(tmp) / "main.ass")
+            in_use = [e for e in main.events if not e.comment]
+            self.assertTrue(in_use)
+            self.assertTrue(any(e.style == "K1" for e in in_use))
+            self.assertTrue(any(e.style == "K2" for e in in_use))
+            self.assertFalse(any(not e.comment and e.effect.lower().startswith("template")
+                                 for e in main.events))
+            ffprobe = shutil.which("ffprobe")
+            if ffprobe:
+                out = subprocess.check_output([
+                    ffprobe, "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height,avg_frame_rate,nb_frames",
+                    "-of", "csv=p=0", str(video)], text=True).strip()
+                self.assertEqual(out, f"960,540,30/1,{result['frames']}")
 
 
 if __name__ == "__main__":
