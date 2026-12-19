@@ -71,10 +71,11 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         dlg.resize(1100, 680)
         dlg.show()
         QTest.qWait(80)
-        dlg.tabs.setCurrentIndex(2)  # 注音：字段多，保证可滚
+        dlg.page_seg.set_current("注音", emit=True)  # 注音：字段多，保证可滚
         QTest.qWait(30)
+        self.assertEqual(dlg.page_stack.currentIndex(), 2)
         spin = dlg._editors["furi_shadow_bord"]
-        bar = dlg.tabs.currentWidget().verticalScrollBar()
+        bar = dlg.page_stack.currentWidget().verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
         before_value = spin.value()
         before_scroll = bar.value()
@@ -84,19 +85,64 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         self.assertEqual(spin.value(), before_value)
         self.assertGreater(bar.value(), before_scroll)
 
-    def test_all_spinboxes_and_combos_ignore_wheel_value_changes(self) -> None:
+    def test_all_spinboxes_ignore_wheel_value_changes(self) -> None:
         dlg = self._make_dialog()
-        widgets = list(dlg.findChildren(QAbstractSpinBox)) + list(dlg.findChildren(QComboBox))
+        widgets = list(dlg.findChildren(QAbstractSpinBox))
         self.assertGreater(len(widgets), 30)
         for widget in widgets:
-            before = widget.value() if isinstance(widget, QAbstractSpinBox) else widget.currentIndex()
+            before = widget.value()
             ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
                              Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
             QApplication.sendEvent(widget, ev)
-            after = widget.value() if isinstance(widget, QAbstractSpinBox) else widget.currentIndex()
-            self.assertEqual(after, before, str(widget))
-        # 背景切换控件也是 QComboBox，且确实有三项
-        self.assertEqual(dlg.cmb_preview_bg.count(), 3)
+            self.assertEqual(widget.value(), before, str(widget))
+        # 背景已改为 Segmented 胶囊按钮，不存在原生 QComboBox
+        self.assertEqual(dlg.findChildren(QComboBox), [])
+        self.assertEqual([b.text() for b in dlg.bg_seg.group.buttons()],
+                         ["深灰", "纯黑", "浅灰"])
+
+    def test_miuix_shell_segmented_pages_and_miuix_footer_buttons(self) -> None:
+        from ui import dialogs
+        from ui.widgets import PillButton, Segmented
+        dlg = self._make_dialog()
+        self.assertIsInstance(dlg, dialogs.MiuixDialog)
+        self.assertTrue(dlg.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
+        self.assertEqual(dlg.title_label.text(), "模板参数（1080p 基准）")
+        self.assertTrue(dlg.subtitle_label.text().startswith("数值按 1080p 基准填写"))
+        self.assertIsInstance(dlg.page_seg, Segmented)
+        self.assertEqual([b.text() for b in dlg.page_seg.group.buttons()],
+                         ["通用", "主词", "注音", "翻译", "开场 / 特效"])
+        self.assertEqual(dlg.page_seg.current(), "通用")
+        dlg.page_seg.set_current("主词", emit=True)
+        self.assertEqual(dlg.page_stack.currentIndex(), 1)
+        dlg.page_stack.setCurrentIndex(2)
+        self.assertEqual(dlg.page_seg.current(), "注音")
+        for b in (dlg.btn_save, dlg.btn_cancel, dlg.btn_defaults):
+            self.assertIsInstance(b, PillButton)
+        self.assertEqual(dlg.btn_save.kind, "primary")
+        self.assertEqual(dlg.btn_cancel.kind, "secondary")
+        self.assertEqual(dlg.btn_defaults.kind, "secondary")
+        self.assertIsNotNone(dlg.btn_close_x)
+
+    def test_grid_alignment_between_normal_and_dynamic_rows(self) -> None:
+        dlg = self._make_dialog()
+        dlg.resize(1100, 680)
+        dlg.show()
+        QTest.qWait(80)
+        dlg.page_seg.set_current("主词", emit=True)
+        QTest.qWait(30)
+        input_keys = ("main_shadow_bord", "main_shadow_blur",
+                      "main_shadow_fill_color", "main_shadow_outline_color",
+                      "main_shadow_shadow_color", "main_base_bord",
+                      "main_base_fill_color", "main_overlay_bord",
+                      "main_overlay_fill_color")
+        xs = {dlg._editors[k].mapTo(dlg, QPoint(0, 0)).x() for k in input_keys}
+        self.assertEqual(len(xs), 1, xs)
+        lead_keys = ("main_shadow_bord", "main_shadow_fill_dynamic",
+                     "main_shadow_outline_dynamic", "main_base_bord")
+        lead_xs = {dlg._row_lead[k].mapTo(dlg, QPoint(0, 0)).x() for k in lead_keys}
+        self.assertEqual(len(lead_xs), 1, lead_xs)
+        self.assertEqual({dlg._row_lead[k].width() for k in lead_keys}, {dlg._label_width})
 
     def test_dynamic_color_pair_disables_fixed_editor_and_swatch(self) -> None:
         dlg = self._make_dialog()
@@ -170,10 +216,10 @@ class TemplateStyleDialogUITests(unittest.TestCase):
 
     def test_preview_background_switch_and_adaptive_16_9_canvas(self) -> None:
         dlg = self._make_dialog()
-        self.assertEqual(dlg.cmb_preview_bg.currentText(), "深灰")
-        dlg.cmb_preview_bg.setCurrentText("纯黑")
+        self.assertEqual(dlg.bg_seg.current(), "深灰")
+        dlg.bg_seg.set_current("纯黑", emit=True)
         self.assertEqual(dlg.preview_canvas._background.name(), "#000000")
-        dlg.cmb_preview_bg.setCurrentText("浅灰")
+        dlg.bg_seg.set_current("浅灰", emit=True)
         self.assertEqual(dlg.preview_canvas._background.name(), "#e9ecf1")
         self.assertTrue(dlg.preview_canvas.hasHeightForWidth())
         self.assertEqual(dlg.preview_canvas.heightForWidth(800), 450)

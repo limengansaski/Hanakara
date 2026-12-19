@@ -13,13 +13,15 @@ from pathlib import Path
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
-    QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QColorDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from core import colors, template_params, template_preview
 from . import dialogs
+from .miuix import MiuixCheckBox
+from .widgets import Segmented, button
 
 
 class _WheelIgnoreMixin:
@@ -40,12 +42,6 @@ class _SafeSpinBox(_WheelIgnoreMixin, QSpinBox):
 
 
 class _SafeDoubleSpinBox(_WheelIgnoreMixin, QDoubleSpinBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.StrongFocus)
-
-
-class _SafeComboBox(_WheelIgnoreMixin, QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -146,27 +142,51 @@ _FURI_LINK_KEYS = ("furi_shadow_bord", "furi_shadow_blur",
 
 _PAGE_CORE_KEYS = ("default_color", "furigana_offset", "base_lighten",
                    "fade_in_ms", "fade_out_ms")
+_DYNAMIC_CHECK_LABELS = {
+    "main_shadow_fill_dynamic": "1c 填充跟随歌手渐变色",
+    "main_shadow_outline_dynamic": "3c 描边跟随歌手渐变色",
+    "main_base_fill_dynamic": "1c 歌手色向白色提亮",
+    "main_overlay_fill_dynamic": "1c 已唱填充跟随歌手色",
+    "furi_shadow_fill_dynamic": "1c 填充跟随歌手渐变色",
+    "furi_shadow_outline_dynamic": "3c 描边跟随歌手渐变色",
+    "furi_base_fill_dynamic": "1c 未唱填充向白色提亮",
+    "furi_overlay_fill_dynamic": "1c 已唱填充跟随歌手色",
+    "furi_base_trans_fill_dynamic": "1c 翻译注音向白色提亮",
+    "trans_base_outline_dynamic": "3c 描边跟随歌手渐变色",
+    "intro_fill_dynamic": "1c Intro 填充跟随歌手色",
+    "sweep_fill_dynamic": "1c 扫光填充跟随歌手色",
+}
+
+
 _PAGE_ADVANCED_KEYS = ("intro_slices", "grad_slices", "left_edge_ratio",
                        "right_edge_ratio", "wipe_right_px", "wipe_left_px",
                        "line_scroll_px", "progress_pad_px", "secondary_color")
 
 
-class TemplateStyleDialog(QDialog):
+class TemplateStyleDialog(dialogs.MiuixDialog):
     """按 FIELD_GROUPS 自动生成的分组参数编辑器，右侧防抖实时预览。"""
 
     def __init__(self, initial: dict | None = None, parent=None,
                  *, auto_preview: bool = True):
-        super().__init__(parent)
+        super().__init__(
+            parent,
+            title="模板参数（1080p 基准）",
+            subtitle="数值按 1080p 基准填写；应用模板时按 PlayResY / 1080 自动缩放，"
+                     "clip pad 自动按 bord + blur 补足。静态色与歌手动态色分开设置。",
+            surface="root",
+            resizable=True,
+        )
         self._auto_preview = bool(auto_preview)
-        self.setWindowTitle("模板参数 · 1080p 基准 · 实时预览")
         self.resize(1340, 820)
         self.setMinimumSize(1080, 680)
+        self._label_width = 268
 
         self._editors: dict[str, QWidget] = {}
         self._swatches: dict[str, QPushButton] = {}
-        self._dynamic_checks: dict[str, QCheckBox] = {}
+        self._dynamic_checks: dict[str, MiuixCheckBox] = {}
         self._dynamic_pairs: dict[str, str] = {}
         self._handled_field_keys: set[str] = set()
+        self._row_lead: dict[str, QWidget] = {}
         self._furi_link_saved: dict[str, float] | None = None
         self.advanced_toggle: QPushButton | None = None
         self.advanced_body: QWidget | None = None
@@ -183,33 +203,26 @@ class TemplateStyleDialog(QDialog):
         self._preview_timer.setInterval(500)
         self._preview_timer.timeout.connect(self._request_preview)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 12)
-        root.setSpacing(10)
-
-        head = QLabel("模板参数（1080p 基准）")
-        head.setStyleSheet("font-size:20px; font-weight:700; color:#1E2430;")
-        root.addWidget(head)
-        intro = QLabel(
-            "这里展示/保存的像素值全部是 1080p 基准。应用模板时按 "
-            "PlayResY / 1080 自动缩放；clip pad 按 bord + blur 自动补足，"
-            "静态颜色与脚本动态歌手色分开设置。")
-        intro.setWordWrap(True)
-        intro.setStyleSheet("color:#5F6673; font-size:12px;")
-        root.addWidget(intro)
+        self._page_names = [str(g["page"]) for g in template_params.FIELD_GROUPS]
+        self.page_seg = Segmented(self._page_names, self._page_names[0])
+        self.page_seg.setFixedHeight(36)
+        self.page_seg.changed.connect(self._switch_page)
+        self.body.addWidget(self.page_seg)
 
         body = QHBoxLayout()
         body.setSpacing(12)
-        self.tabs = QTabWidget()
-        self.tabs.setFixedWidth(555)
+        self.page_stack = QStackedWidget()
+        self.page_stack.setFixedWidth(555)
         for group in template_params.FIELD_GROUPS:
-            self.tabs.addTab(self._build_page(group), str(group["page"]))
-        body.addWidget(self.tabs)
+            self.page_stack.addWidget(self._build_page(group))
+        self.tabs = self.page_stack  # 兼容旧内部访问名
+        self.page_stack.currentChanged.connect(self._on_page_stack_changed)
+        body.addWidget(self.page_stack)
         body.addLayout(self._build_preview_pane(), 1)
-        root.addLayout(body, 1)
+        self.body.addLayout(body, 1)
 
         bottom = QHBoxLayout()
-        self.btn_defaults = QPushButton("恢复默认参数")
+        self.btn_defaults = button("恢复默认参数", "Secondary")
         self.btn_defaults.setToolTip("恢复当前 1080p 模板的全部默认值（保存后生效）")
         self.btn_defaults.clicked.connect(self._reset_defaults)
         bottom.addWidget(self.btn_defaults)
@@ -217,18 +230,33 @@ class TemplateStyleDialog(QDialog):
         hint.setStyleSheet("color:#7E8594; font-size:12px;")
         bottom.addWidget(hint)
         bottom.addStretch(1)
-        self.btn_cancel = QPushButton("取消")
+        self.btn_cancel = button("取消", "Secondary")
         self.btn_cancel.clicked.connect(self.reject)
         bottom.addWidget(self.btn_cancel)
-        self.btn_save = QPushButton("保存参数")
+        self.btn_save = button("保存参数", "Primary")
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self.accept)
         bottom.addWidget(self.btn_save)
-        root.addLayout(bottom)
+        self.body.addLayout(bottom)
 
         self._wire_special_controls()
         if self._auto_preview:
             QTimer.singleShot(150, self._request_preview)
+
+    # ------------------------------------------------------------ 页面切换
+    def _switch_page(self, name: str) -> None:
+        try:
+            index = self._page_names.index(name)
+        except ValueError:
+            return
+        if self.page_stack.currentIndex() != index:
+            self.page_stack.setCurrentIndex(index)
+
+    def _on_page_stack_changed(self, index: int) -> None:
+        if 0 <= index < len(self._page_names):
+            name = self._page_names[index]
+            if self.page_seg.current() != name:
+                self.page_seg.set_current(name)
 
     # ------------------------------------------------------------ 分组
     def _sections_for(self, group: dict) -> list[dict]:
@@ -333,8 +361,16 @@ class TemplateStyleDialog(QDialog):
             title.setObjectName("TemplateSectionTitle")
             title.setWordWrap(True)
             v.addWidget(title)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(5)
+        grid.setColumnMinimumWidth(0, self._label_width)
+        grid.setColumnStretch(1, 1)
+        target.addLayout(grid)
+        row = 0
         for spec in section.get("fields") or []:
-            self._add_field_row(target, spec)
+            row = self._add_field_row(grid, row, spec)
         lay.addWidget(card)
 
     def _toggle_advanced(self, checked: bool) -> None:
@@ -344,40 +380,38 @@ class TemplateStyleDialog(QDialog):
             self.advanced_toggle.setText(("▾ " if checked else "▸ ") + "高级参数")
 
     # ------------------------------------------------------------ 行控件
-    def _add_field_row(self, lay, spec: dict) -> None:
+    def _add_field_row(self, grid: QGridLayout, row: int, spec: dict) -> int:
         key = spec["key"]
         if key in self._handled_field_keys:
-            return
+            return row
         if key.endswith("_dynamic"):
             color_key = key[:-len("_dynamic")] + "_color"
             color_spec = template_params.FIELD_BY_KEY.get(color_key)
             if color_spec is not None and color_spec["kind"] == "color":
-                row = QHBoxLayout()
-                row.setSpacing(6)
-                check = QCheckBox(str(spec["label"]))
+                check = MiuixCheckBox(_DYNAMIC_CHECK_LABELS.get(key, str(spec["label"])))
+                check.setFixedWidth(self._label_width)
                 check.setChecked(bool(self._params.get(key)))
-                check.setToolTip(str(spec.get("hint") or spec["label"]))
+                check.setToolTip(str(spec["label"]) + ("：" + str(spec["hint"]) if spec.get("hint") else ""))
                 check.setStyleSheet("font-size:12px;")
                 self._editors[key] = check
                 self._dynamic_checks[key] = check
                 self._dynamic_pairs[key] = color_key
+                self._row_lead[key] = check
                 self._handled_field_keys.add(color_key)
-                row.addWidget(check, 1)
-                row.addWidget(self._make_editor(color_spec), 0)
-                lay.addLayout(row)
+                grid.addWidget(check, row, 0, Qt.AlignVCenter | Qt.AlignLeft)
+                grid.addWidget(self._make_editor(color_spec), row, 1)
                 check.toggled.connect(lambda _v: self._sync_dynamic_fields())
                 check.toggled.connect(lambda _v: self._schedule_preview())
-                return
-        row = QHBoxLayout()
-        row.setSpacing(8)
+                return row + 1
         label = QLabel(str(spec["label"]))
         label.setWordWrap(True)
-        label.setMinimumWidth(252)
-        label.setMaximumWidth(270)
+        label.setFixedWidth(self._label_width)
+        label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         label.setToolTip(str(spec.get("hint") or ""))
-        row.addWidget(label)
-        row.addWidget(self._make_editor(spec), 1)
-        lay.addLayout(row)
+        self._row_lead[key] = label
+        grid.addWidget(label, row, 0, Qt.AlignVCenter | Qt.AlignLeft)
+        grid.addWidget(self._make_editor(spec), row, 1)
+        return row + 1
 
     def _make_editor(self, spec: dict) -> QWidget:
         key, kind = spec["key"], spec["kind"]
@@ -404,7 +438,7 @@ class TemplateStyleDialog(QDialog):
             self._color_text_changed(key, trigger=False)
             return box
         if kind == "bool":
-            w = QCheckBox("启用")
+            w = MiuixCheckBox("启用")
             w.setChecked(bool(value))
             w.toggled.connect(lambda _v: self._schedule_preview())
             self._editors[key] = w
@@ -504,21 +538,20 @@ class TemplateStyleDialog(QDialog):
         bg_label = QLabel("背景")
         bg_label.setStyleSheet("color:#5F6673; font-size:12px;")
         top.addWidget(bg_label)
-        self.cmb_preview_bg = _SafeComboBox()
-        self.cmb_preview_bg.addItems(list(template_preview.PREVIEW_BACKGROUNDS))
-        self.cmb_preview_bg.setCurrentText(template_preview.PREVIEW_BACKGROUND_DEFAULT)
-        self.cmb_preview_bg.setFixedWidth(86)
-        self.cmb_preview_bg.setToolTip("切换预览底色，检查白色描边、深色投影和外发光")
-        self.cmb_preview_bg.currentTextChanged.connect(self._on_preview_background_changed)
-        top.addWidget(self.cmb_preview_bg)
+        self.bg_seg = Segmented(list(template_preview.PREVIEW_BACKGROUNDS),
+                                template_preview.PREVIEW_BACKGROUND_DEFAULT)
+        self.bg_seg.setFixedHeight(32)
+        self.bg_seg.setToolTip("切换预览底色，检查白色描边、深色投影和外发光")
+        self.bg_seg.changed.connect(self._on_preview_background_changed)
+        top.addWidget(self.bg_seg)
         col.addLayout(top)
 
         options = QHBoxLayout()
-        self.chk_translation = QCheckBox("显示翻译行")
+        self.chk_translation = MiuixCheckBox("显示翻译行")
         self.chk_translation.setChecked(True)
         self.chk_translation.toggled.connect(lambda _v: self._schedule_preview())
         options.addWidget(self.chk_translation)
-        self.chk_multi_singer = QCheckBox("多歌手渐变色（否则单歌手纯色）")
+        self.chk_multi_singer = MiuixCheckBox("多歌手渐变色（否则单歌手纯色）")
         self.chk_multi_singer.setChecked(True)
         self.chk_multi_singer.toggled.connect(lambda _v: self._schedule_preview())
         options.addWidget(self.chk_multi_singer)
@@ -639,7 +672,7 @@ class TemplateStyleDialog(QDialog):
             seq, self._collect(),
             bool(self.chk_translation.isChecked()),
             bool(self.chk_multi_singer.isChecked()),
-            str(self.cmb_preview_bg.currentText()))
+            str(self.bg_seg.current()))
         self.preview_status.setText("正在渲染 1080p 预览（aegisub-cli → libass）…")
         self._start_preview_worker()
 
@@ -676,7 +709,7 @@ class TemplateStyleDialog(QDialog):
                     self.preview_canvas.set_preview(pix)
                 self.preview_status.setText(
                     f"预览已刷新（第 {seq} 次）· 1080p PlayRes · 背景："
-                    f"{self.cmb_preview_bg.currentText()} · "
+                    f"{self.bg_seg.current()} · "
                     "真实 aegisub-cli + ffmpeg/libass 管线")
         try:
             shutil.rmtree(self._preview_root / f"r{seq}", ignore_errors=True)
