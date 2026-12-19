@@ -16,41 +16,79 @@ from . import assfile, projects, template
 
 PREVIEW_PLAY_RES = [1920, 1080]
 PREVIEW_AT_MS = 900
-# 预览背景：深灰（原先的 #202020）、纯黑、浅灰，便于检查白描边/投影/外发光。
-PREVIEW_BACKGROUNDS = {"深灰": "202020", "纯黑": "000000", "浅灰": "E9ECF1"}
+# 预览背景：深灰（中深灰，明显区别于纯黑）、纯黑、浅灰。
+DEFAULT_PREVIEW_TEXTS = {
+    "line1_main": "星の空",
+    "line1_translation": "星辰之空",
+    "line2_main": "君を呼ぶ",
+    "line2_translation": "呼唤你",
+}
+PREVIEW_BACKGROUNDS = {"深灰": "4A4F57", "纯黑": "000000", "浅灰": "E5E8EE"}
 PREVIEW_BACKGROUND_DEFAULT = "深灰"
 
 
-def sample_project(*, show_translation: bool = True,
-                   multi_singer: bool = True) -> dict:
-    """两行同时显示：上行短行临近唱完（overlay/view），下行长行仍未唱完（base）。
+_DEFAULT_FURI_UNITS = {
+    "星の空": [("星", "ほし", 500), ("の", "", 300), ("空", "そら", 500)],
+    "君を呼ぶ": [("君", "きみ", 2500), ("を", "", 1500),
+                 ("呼", "よ", 2000), ("ぶ", "", 2000)],
+}
 
-    multi_singer=True 时每个音节都绑定「星乃;月音」两种歌手色，grad_color 会
-    作横向插值；False 时只绑定星乃，得到单歌手纯色。两行均带注音。
+
+def normalize_preview_texts(preview_texts: dict | None = None) -> dict:
+    """补齐四行预览文本的默认值；去掉换行（四个输入框均为单行）。"""
+    out = dict(DEFAULT_PREVIEW_TEXTS)
+    if isinstance(preview_texts, dict):
+        for key in out:
+            if key in preview_texts:
+                out[key] = str(preview_texts.get(key) or "").replace("\r", " ").replace("\n", " ").strip()
+    return out
+
+
+def _preview_units(text: str, total_ms: int, actor: str) -> list[dict]:
+    """有原内置测试文本时沿用其假名；自定义文本按字符均分时长、不带假名。"""
+    preset = _DEFAULT_FURI_UNITS.get(text)
+    if preset:
+        return [{"base": b, "furi": f, "dur": d, "actor": actor}
+                for b, f, d in preset]
+    body = text if text else " "
+    chars = list(body)
+    n = max(1, len(chars))
+    base, rem = divmod(int(total_ms), n)
+    return [{"base": ch, "furi": "",
+             "dur": max(1, base + (1 if i < rem else 0)), "actor": actor}
+            for i, ch in enumerate(chars)]
+
+
+def sample_project(*, show_translation: bool = True,
+                   multi_singer: bool = True,
+                   preview_texts: dict | None = None) -> dict:
+    """两行同时显示：上行短行临近唱完，下行长行仍未唱完。
+
+    multi_singer=True 时每个音节都绑定「星乃;月音」两种歌手色；并给翻译行
+    逐字写入同样的 translation_actors，避免行 actor 被规范为空时翻译落入单色。
+    preview_texts 可覆盖四行预览文本，不影响任何工程数据。
     """
+    texts = normalize_preview_texts(preview_texts)
     actor = "星乃;月音" if multi_singer else "星乃"
+    line1_text = texts["line1_main"]
+    line2_text = texts["line2_main"]
+    trans1 = texts["line1_translation"]
+    trans2 = texts["line2_translation"]
     lines = [
-        {"text": "星の空", "plain": "星の空", "start": 0, "end": 1300,
-         "actor": actor, "units": [
-             {"base": "星", "furi": "ほし", "dur": 500, "actor": actor},
-             {"base": "の", "furi": "", "dur": 300, "actor": actor},
-             {"base": "空", "furi": "そら", "dur": 500, "actor": actor},
-         ]},
-        {"text": "君を呼ぶ", "plain": "君を呼ぶ", "start": 0, "end": 8000,
-         "actor": actor, "units": [
-             {"base": "君", "furi": "きみ", "dur": 2500, "actor": actor},
-             {"base": "を", "furi": "", "dur": 1500, "actor": actor},
-             {"base": "呼", "furi": "よ", "dur": 2000, "actor": actor},
-             {"base": "ぶ", "furi": "", "dur": 2000, "actor": actor},
-         ]},
+        {"text": line1_text, "plain": line1_text, "start": 0, "end": 1300,
+         "actor": actor, "translation_actors": [actor] * len(trans1),
+         "units": _preview_units(line1_text, 1300, actor)},
+        {"text": line2_text, "plain": line2_text, "start": 0, "end": 8000,
+         "actor": actor, "translation_actors": [actor] * len(trans2),
+         "units": _preview_units(line2_text, 8000, actor)},
     ]
     return {
         "id": "tpl_style_preview",
         "meta": {"title": "模板参数预览", "artist": "示例"},
         "lyrics": {"pages": [{
             "name": "主词",
-            "original": "星の空\n君を呼ぶ",
-            "translation": ("星辰之空\n呼唤你" if show_translation else ""),
+            "original": line1_text + "\n" + line2_text,
+            "translation": ((trans1 + "\n" + trans2) if show_translation else ""),
         }]},
         "artifacts": {"align": {"pages": [{"name": "主词", "lines": lines}]}},
         "singers": [
@@ -60,7 +98,6 @@ def sample_project(*, show_translation: bool = True,
         "theme": {},
         "page_style_groups": {},
     }
-
 
 def preview_params(style: dict | None, *, show_translation: bool = True) -> dict:
     """强制 PlayRes 基准 1920×1080；advance=0 让两行同时起唱，extend 小一点。"""
@@ -128,12 +165,14 @@ def _render_frame(project: dict, workdir: Path, at_ms: int, background: str) -> 
 def render_preview(workdir, style: dict | None = None, *,
                    show_translation: bool = True,
                    multi_singer: bool = True,
-                   background: str = PREVIEW_BACKGROUND_DEFAULT) -> Path:
+                   background: str = PREVIEW_BACKGROUND_DEFAULT,
+                   preview_texts: dict | None = None) -> Path:
     """在 workdir 中生成并返回一张 1280×720 的 JPEG 预览图。"""
     td = Path(workdir)
     td.mkdir(parents=True, exist_ok=True)
     project = sample_project(show_translation=show_translation,
-                             multi_singer=multi_singer)
+                             multi_singer=multi_singer,
+                             preview_texts=preview_texts)
     params = preview_params(style, show_translation=show_translation)
     # 预览用合成 project id；把 projects.PROJECTS 指到本次临时目录，绝不在真实
     # data/projects 里创建 work 目录。

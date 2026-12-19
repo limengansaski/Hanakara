@@ -47,12 +47,12 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         from core import template_params as tp
         dlg = self._make_dialog()
         labels = {w.text() for w in dlg.findChildren(QLabel)}
-        for title in ("阴影 / 外发光层 (shadow)", "未唱底色层 (base)",
-                      "已唱扫色层 (overlay)", "联动开关", "注音阴影层",
-                      "注音未唱层", "注音已唱层", "注音翻译层",
-                      "翻译阴影层 (shadow_trans)", "翻译正文层 (base_trans)",
-                      "Intro 开场", "入场扫光 (sweep)"):
+        for title in ("核心参数", "阴影 / 外发光", "未唱底色", "已唱扫色",
+                      "联动", "注音翻译", "正文", "Intro", "入场扫光"):
             self.assertIn(title, labels)
+        for old in ("阴影 / 外发光层 (shadow)", "联动开关", "翻译阴影层 (shadow_trans)",
+                    "Intro 开场", "入场扫光 (sweep)"):
+            self.assertNotIn(old, labels)
         general = next(g for g in tp.FIELD_GROUPS if g["page"] == "通用")
         sections = dlg._sections_for(general)
         core = {f["key"] for f in sections[0]["fields"]}
@@ -62,7 +62,7 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         self.assertIn("intro_slices", {f["key"] for f in adv["fields"]})
         self.assertNotIn("sweep_ms", {f["key"] for f in adv["fields"]})
         fx = next(g for g in tp.FIELD_GROUPS if g["page"] == "开场 / 特效")
-        sweep = next(s for s in dlg._sections_for(fx) if "sweep" in s["title"])
+        sweep = next(s for s in dlg._sections_for(fx) if s["title"] == "入场扫光")
         self.assertIn("sweep_ms", {f["key"] for f in sweep["fields"]})
         self.assertIn("hold_ms", {f["key"] for f in sweep["fields"]})
 
@@ -71,10 +71,10 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         dlg.resize(1100, 680)
         dlg.show()
         QTest.qWait(80)
-        dlg.page_seg.set_current("注音", emit=True)  # 注音：字段多，保证可滚
+        dlg.page_seg.set_current("主词", emit=True)  # 字段多，保证可滚
         QTest.qWait(30)
-        self.assertEqual(dlg.page_stack.currentIndex(), 2)
-        spin = dlg._editors["furi_shadow_bord"]
+        self.assertEqual(dlg.page_stack.currentIndex(), 1)
+        spin = dlg._editors["main_shadow_bord"]
         bar = dlg.page_stack.currentWidget().verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
         before_value = spin.value()
@@ -108,7 +108,7 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         self.assertTrue(dlg.testAttribute(Qt.WA_TranslucentBackground))
         self.assertTrue(bool(dlg.windowFlags() & Qt.FramelessWindowHint))
         self.assertEqual(dlg.title_label.text(), "模板参数（1080p 基准）")
-        self.assertTrue(dlg.subtitle_label.text().startswith("数值按 1080p 基准填写"))
+        self.assertEqual(dlg.subtitle_label.text(), "")
         self.assertIsInstance(dlg.page_seg, Segmented)
         self.assertEqual([b.text() for b in dlg.page_seg.group.buttons()],
                          ["通用", "主词", "注音", "翻译", "开场 / 特效"])
@@ -138,17 +138,17 @@ class TemplateStyleDialogUITests(unittest.TestCase):
                       "main_overlay_fill_color")
         xs = {dlg._editors[k].mapTo(dlg, QPoint(0, 0)).x() for k in input_keys}
         self.assertEqual(len(xs), 1, xs)
-        lead_keys = ("main_shadow_bord", "main_shadow_fill_dynamic",
-                     "main_shadow_outline_dynamic", "main_base_bord")
+        lead_keys = ("main_shadow_bord", "main_shadow_fill_color",
+                     "main_shadow_outline_color", "main_base_bord")
         lead_xs = {dlg._row_lead[k].mapTo(dlg, QPoint(0, 0)).x() for k in lead_keys}
         self.assertEqual(len(lead_xs), 1, lead_xs)
         self.assertEqual({dlg._row_lead[k].width() for k in lead_keys}, {dlg._label_width})
 
-    def test_dynamic_color_pair_disables_fixed_editor_and_swatch(self) -> None:
+    def test_follow_singer_pair_disables_fixed_editor_and_swatch(self) -> None:
         dlg = self._make_dialog()
-        self.assertEqual(len(dlg._dynamic_pairs), 12)
-        for dyn_key, color_key in dlg._dynamic_pairs.items():
-            check = dlg._dynamic_checks[dyn_key]
+        self.assertEqual(len(dlg._follow_pairs), 14)
+        for dyn_key, color_key in dlg._follow_pairs.items():
+            check = dlg._follow_checks[dyn_key]
             edit = dlg._editors[color_key]
             sw = dlg._swatches[color_key]
             check.setChecked(True)
@@ -217,10 +217,14 @@ class TemplateStyleDialogUITests(unittest.TestCase):
     def test_preview_background_switch_and_adaptive_16_9_canvas(self) -> None:
         dlg = self._make_dialog()
         self.assertEqual(dlg.bg_seg.current(), "深灰")
+        self.assertEqual(dlg.preview_canvas._background.name(), "#4a4f57")
         dlg.bg_seg.set_current("纯黑", emit=True)
         self.assertEqual(dlg.preview_canvas._background.name(), "#000000")
         dlg.bg_seg.set_current("浅灰", emit=True)
-        self.assertEqual(dlg.preview_canvas._background.name(), "#e9ecf1")
+        self.assertEqual(dlg.preview_canvas._background.name(), "#e5e8ee")
+        from PySide6.QtWidgets import QScrollArea
+        self.assertIsInstance(dlg.preview_scroll, QScrollArea)
+        self.assertTrue(dlg.preview_scroll.widgetResizable())
         self.assertTrue(dlg.preview_canvas.hasHeightForWidth())
         self.assertEqual(dlg.preview_canvas.heightForWidth(800), 450)
         dlg.show()
@@ -234,6 +238,50 @@ class TemplateStyleDialogUITests(unittest.TestCase):
         self.assertLess(dlg.preview_canvas.width(), width)
         self.assertEqual(dlg.preview_canvas.height(),
                          dlg.preview_canvas.heightForWidth(dlg.preview_canvas.width()))
+
+    def test_verbose_subtitles_removed_and_preview_text_area_present(self) -> None:
+        dlg = self._make_dialog()
+        self.assertFalse(hasattr(dlg, "preview_status"))
+        labels = [w.text() for w in dlg.findChildren(QLabel)]
+        for bad in ("数值按 1080p 基准填写", "所有数值都按", "主词的三层",
+                    "可逐项独立微调", "翻译正文的 3c", "进度 shadow/base/已唱",
+                    "预览已刷新", "保存后回 ⑤", "第一行：已唱", "继续应用模板"):
+            self.assertFalse(any(bad in text for text in labels), bad)
+        from core import template_preview
+        self.assertEqual({k: e.text() for k, e in dlg.preview_text_edits.items()},
+                         template_preview.DEFAULT_PREVIEW_TEXTS)
+        self.assertEqual([lbl for lbl in ("第一行主词", "第一行翻译",
+                                          "第二行主词", "第二行翻译")
+                          if lbl in labels],
+                         ["第一行主词", "第一行翻译", "第二行主词", "第二行翻译"])
+        dlg.preview_text_edits["line1_main"].setText("テスト")
+        dlg.preview_text_edits["line1_translation"].setText("测试")
+        self.assertEqual(dlg._preview_texts()["line1_main"], "テスト")
+        self.assertEqual(dlg._preview_texts()["line1_translation"], "测试")
+        dlg._start_preview_worker = lambda: None
+        dlg._request_preview()
+        pending = dlg._pending_preview
+        self.assertEqual(pending[-1]["line1_main"], "テスト")
+        self.assertEqual(pending[-1]["line1_translation"], "测试")
+        self.assertEqual(pending[3], True)
+        self.assertEqual(pending[4], "深灰")
+        dlg._pending_preview = None
+
+    def test_follow_singer_captions_and_default_states(self) -> None:
+        dlg = self._make_dialog()
+        self.assertEqual(dlg._follow_checks["main_base_fill_follow_singer"].text(),
+                         "歌手色提亮")
+        self.assertEqual(dlg._follow_checks["main_shadow_fill_follow_singer"].text(),
+                         "跟随歌手色")
+        self.assertTrue(dlg._follow_checks["main_shadow_fill_follow_singer"].isChecked())
+        self.assertFalse(dlg._follow_checks["main_base_outline_follow_singer"].isChecked())
+        # 注音页已无任何颜色字段
+        from core import template_params as tp
+        group = next(g for g in tp.FIELD_GROUPS if g["page"] == "注音")
+        for section in dlg._sections_for(group):
+            for field in section["fields"]:
+                self.assertNotIn("color", field["key"])
+                self.assertNotIn("follow_singer", field["key"])
 
 
 if __name__ == "__main__":

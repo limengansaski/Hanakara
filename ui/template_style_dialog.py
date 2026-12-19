@@ -53,8 +53,9 @@ class _PreviewCanvas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pixmap = QPixmap()
-        self._message = "正在准备 1080p 实时预览…"
-        self._background = QColor("#202020")
+        self._message = "正在准备预览…"
+        self._background = QColor("#" + template_preview.PREVIEW_BACKGROUNDS.get(
+            template_preview.PREVIEW_BACKGROUND_DEFAULT, "4A4F57"))
         self.setMinimumWidth(360)
         self.setFixedHeight(self.heightForWidth(720))
         sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -116,13 +117,15 @@ class _PreviewWorker(QThread):
     rendered = Signal(int, str, str)  # seq, path, error
 
     def __init__(self, seq: int, style: dict, show_translation: bool,
-                 multi_singer: bool, background: str, workdir: Path, parent=None):
+                 multi_singer: bool, background: str, preview_texts: dict,
+                 workdir: Path, parent=None):
         super().__init__(parent)
         self.seq = seq
         self.style = copy.deepcopy(style)
         self.show_translation = show_translation
         self.multi_singer = multi_singer
         self.background = background
+        self.preview_texts = copy.deepcopy(preview_texts or {})
         self.workdir = workdir
 
     def run(self):  # noqa: D401
@@ -131,7 +134,8 @@ class _PreviewWorker(QThread):
                 self.workdir, self.style,
                 show_translation=self.show_translation,
                 multi_singer=self.multi_singer,
-                background=self.background)
+                background=self.background,
+                preview_texts=self.preview_texts)
             self.rendered.emit(self.seq, str(path), "")
         except Exception as exc:  # noqa: BLE001
             self.rendered.emit(self.seq, "", str(exc))
@@ -142,22 +146,6 @@ _FURI_LINK_KEYS = ("furi_shadow_bord", "furi_shadow_blur",
 
 _PAGE_CORE_KEYS = ("default_color", "furigana_offset", "base_lighten",
                    "fade_in_ms", "fade_out_ms")
-_DYNAMIC_CHECK_LABELS = {
-    "main_shadow_fill_dynamic": "1c 填充跟随歌手渐变色",
-    "main_shadow_outline_dynamic": "3c 描边跟随歌手渐变色",
-    "main_base_fill_dynamic": "1c 歌手色向白色提亮",
-    "main_overlay_fill_dynamic": "1c 已唱填充跟随歌手色",
-    "furi_shadow_fill_dynamic": "1c 填充跟随歌手渐变色",
-    "furi_shadow_outline_dynamic": "3c 描边跟随歌手渐变色",
-    "furi_base_fill_dynamic": "1c 未唱填充向白色提亮",
-    "furi_overlay_fill_dynamic": "1c 已唱填充跟随歌手色",
-    "furi_base_trans_fill_dynamic": "1c 翻译注音向白色提亮",
-    "trans_base_outline_dynamic": "3c 描边跟随歌手渐变色",
-    "intro_fill_dynamic": "1c Intro 填充跟随歌手色",
-    "sweep_fill_dynamic": "1c 扫光填充跟随歌手色",
-}
-
-
 _PAGE_ADVANCED_KEYS = ("intro_slices", "grad_slices", "left_edge_ratio",
                        "right_edge_ratio", "wipe_right_px", "wipe_left_px",
                        "line_scroll_px", "progress_pad_px", "secondary_color")
@@ -171,20 +159,18 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         super().__init__(
             parent,
             title="模板参数（1080p 基准）",
-            subtitle="数值按 1080p 基准填写；应用模板时按 PlayResY / 1080 自动缩放，"
-                     "clip pad 自动按 bord + blur 补足。静态色与歌手动态色分开设置。",
             surface="root",
             resizable=True,
         )
         self._auto_preview = bool(auto_preview)
         self.resize(1340, 820)
         self.setMinimumSize(1080, 680)
-        self._label_width = 268
+        self._label_width = 230
 
         self._editors: dict[str, QWidget] = {}
         self._swatches: dict[str, QPushButton] = {}
-        self._dynamic_checks: dict[str, MiuixCheckBox] = {}
-        self._dynamic_pairs: dict[str, str] = {}
+        self._follow_checks: dict[str, MiuixCheckBox] = {}
+        self._follow_pairs: dict[str, str] = {}
         self._handled_field_keys: set[str] = set()
         self._row_lead: dict[str, QWidget] = {}
         self._furi_link_saved: dict[str, float] | None = None
@@ -218,7 +204,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self.tabs = self.page_stack  # 兼容旧内部访问名
         self.page_stack.currentChanged.connect(self._on_page_stack_changed)
         body.addWidget(self.page_stack)
-        body.addLayout(self._build_preview_pane(), 1)
+        body.addWidget(self._build_preview_pane(), 1)
         self.body.addLayout(body, 1)
 
         bottom = QHBoxLayout()
@@ -226,9 +212,6 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self.btn_defaults.setToolTip("恢复当前 1080p 模板的全部默认值（保存后生效）")
         self.btn_defaults.clicked.connect(self._reset_defaults)
         bottom.addWidget(self.btn_defaults)
-        hint = QLabel("保存后回 ⑤ 重新「应用模板」生效；预览只读合成歌词，不会改动工程。")
-        hint.setStyleSheet("color:#7E8594; font-size:12px;")
-        bottom.addWidget(hint)
         bottom.addStretch(1)
         self.btn_cancel = button("取消", "Secondary")
         self.btn_cancel.clicked.connect(self.reject)
@@ -277,30 +260,30 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             ]
         if page == "主词":
             return [
-                {"title": "阴影 / 外发光层 (shadow)", "fields": pick("main_shadow_")},
-                {"title": "未唱底色层 (base)", "fields": pick("main_base_")},
-                {"title": "已唱扫色层 (overlay)", "fields": pick("main_overlay_")},
+                {"title": "阴影 / 外发光", "fields": pick("main_shadow_")},
+                {"title": "未唱底色", "fields": pick("main_base_")},
+                {"title": "已唱扫色", "fields": pick("main_overlay_")},
             ]
         if page == "注音":
             linked = [f for f in fields if f["key"] == "furi_link_main"]
             rest = [f for f in fields if f["key"] != "furi_link_main"]
             return [
-                {"title": "联动开关", "fields": linked},
-                {"title": "注音阴影层", "fields": [f for f in rest if f["key"].startswith("furi_shadow_")]},
-                {"title": "注音未唱层", "fields": [f for f in rest if f["key"].startswith("furi_base_") and not f["key"].startswith("furi_base_trans_")]},
-                {"title": "注音已唱层", "fields": [f for f in rest if f["key"].startswith("furi_overlay_")]},
-                {"title": "注音翻译层", "fields": [f for f in rest if f["key"].startswith("furi_base_trans_")]},
+                {"title": "联动", "fields": linked},
+                {"title": "阴影 / 外发光", "fields": [f for f in rest if f["key"].startswith("furi_shadow_")]},
+                {"title": "未唱底色", "fields": [f for f in rest if f["key"].startswith("furi_base_") and not f["key"].startswith("furi_base_trans_")]},
+                {"title": "已唱扫色", "fields": [f for f in rest if f["key"].startswith("furi_overlay_")]},
+                {"title": "注音翻译", "fields": [f for f in rest if f["key"].startswith("furi_base_trans_")]},
             ]
         if page == "翻译":
             return [
-                {"title": "翻译阴影层 (shadow_trans)", "fields": pick("trans_shadow_")},
-                {"title": "翻译正文层 (base_trans)", "fields": pick("trans_base_")},
+                {"title": "阴影 / 外发光", "fields": pick("trans_shadow_")},
+                {"title": "正文", "fields": pick("trans_base_")},
             ]
         if page == "开场 / 特效":
             sweep = pick("sweep_") + [by_key["sweep_ms"], by_key["hold_ms"]]
             return [
-                {"title": "Intro 开场", "fields": pick("intro_")},
-                {"title": "入场扫光 (sweep)", "fields": sweep},
+                {"title": "Intro", "fields": pick("intro_")},
+                {"title": "入场扫光", "fields": sweep},
             ]
         return [{"title": str(group.get("title") or page), "fields": fields}]
 
@@ -309,12 +292,6 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
-        hint = group.get("hint") or ""
-        if hint:
-            hint_label = QLabel(hint)
-            hint_label.setWordWrap(True)
-            hint_label.setStyleSheet("color:#7E8594; font-size:12px;")
-            lay.addWidget(hint_label)
         for section in self._sections_for(group):
             self._add_section(lay, section)
         lay.addStretch(1)
@@ -384,25 +361,18 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         key = spec["key"]
         if key in self._handled_field_keys:
             return row
-        if key.endswith("_dynamic"):
-            color_key = key[:-len("_dynamic")] + "_color"
+        if key.endswith("_color"):
+            follow_key = key[:-len("_color")] + "_follow_singer"
+            follow_spec = template_params.FIELD_BY_KEY.get(follow_key)
+            if (follow_spec is not None and follow_spec["kind"] == "bool"
+                    and follow_key not in self._handled_field_keys):
+                return self._add_follow_row(grid, row, spec, follow_spec)
+        if key.endswith("_follow_singer"):
+            color_key = key[:-len("_follow_singer")] + "_color"
             color_spec = template_params.FIELD_BY_KEY.get(color_key)
-            if color_spec is not None and color_spec["kind"] == "color":
-                check = MiuixCheckBox(_DYNAMIC_CHECK_LABELS.get(key, str(spec["label"])))
-                check.setFixedWidth(self._label_width)
-                check.setChecked(bool(self._params.get(key)))
-                check.setToolTip(str(spec["label"]) + ("：" + str(spec["hint"]) if spec.get("hint") else ""))
-                check.setStyleSheet("font-size:12px;")
-                self._editors[key] = check
-                self._dynamic_checks[key] = check
-                self._dynamic_pairs[key] = color_key
-                self._row_lead[key] = check
-                self._handled_field_keys.add(color_key)
-                grid.addWidget(check, row, 0, Qt.AlignVCenter | Qt.AlignLeft)
-                grid.addWidget(self._make_editor(color_spec), row, 1)
-                check.toggled.connect(lambda _v: self._sync_dynamic_fields())
-                check.toggled.connect(lambda _v: self._schedule_preview())
-                return row + 1
+            if color_spec is not None and color_key not in self._handled_field_keys:
+                return self._add_follow_row(grid, row, color_spec, spec)
+            return row
         label = QLabel(str(spec["label"]))
         label.setWordWrap(True)
         label.setFixedWidth(self._label_width)
@@ -411,6 +381,38 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self._row_lead[key] = label
         grid.addWidget(label, row, 0, Qt.AlignVCenter | Qt.AlignLeft)
         grid.addWidget(self._make_editor(spec), row, 1)
+        return row + 1
+
+    def _add_follow_row(self, grid: QGridLayout, row: int, color_spec: dict,
+                        follow_spec: dict) -> int:
+        """1c/3c 颜色行：左列 [1c 填充色 ☑ 跟随歌手色] → 输入列始终同 x 对齐。"""
+        color_key = color_spec["key"]
+        follow_key = follow_spec["key"]
+        lead = QWidget()
+        h = QHBoxLayout(lead)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        label = QLabel(str(color_spec["label"]))
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        label.setToolTip(str(color_spec.get("hint") or ""))
+        check = MiuixCheckBox(str(follow_spec["label"]))
+        check.setChecked(bool(self._params.get(follow_key)))
+        check.setStyleSheet("font-size:12px;")
+        check.setToolTip(str(follow_spec.get("hint") or follow_spec["label"]))
+        h.addWidget(label)
+        h.addWidget(check)
+        h.addStretch(1)
+        lead.setFixedWidth(self._label_width)
+        self._row_lead[color_key] = lead
+        self._editors[follow_key] = check
+        self._follow_checks[follow_key] = check
+        self._follow_pairs[follow_key] = color_key
+        self._handled_field_keys.update((color_key, follow_key))
+        grid.addWidget(lead, row, 0, Qt.AlignVCenter | Qt.AlignLeft)
+        grid.addWidget(self._make_editor(color_spec), row, 1)
+        check.toggled.connect(lambda _v: self._sync_follow_fields())
+        check.toggled.connect(lambda _v: self._schedule_preview())
         return row + 1
 
     def _make_editor(self, spec: dict) -> QWidget:
@@ -466,9 +468,9 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self._editors[key] = w
         return w
 
-    def _sync_dynamic_fields(self) -> None:
-        for dyn_key, color_key in self._dynamic_pairs.items():
-            check = self._dynamic_checks.get(dyn_key)
+    def _sync_follow_fields(self) -> None:
+        for follow_key, color_key in self._follow_pairs.items():
+            check = self._follow_checks.get(follow_key)
             on = bool(check and check.isChecked())
             edit = self._editors.get(color_key)
             swatch = self._swatches.get(color_key)
@@ -476,12 +478,12 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
                 edit.setEnabled(not on)
                 edit.setToolTip(
                     "当前由歌手色动态生成（grad_color / lighten_color），"
-                    "取消左侧勾选后可编辑固定颜色" if on else
+                    "取消勾选后可编辑固定颜色" if on else
                     "可输入 #RRGGBB 或 ASS 颜色 &HBBGGRR&")
             if swatch is not None:
                 swatch.setEnabled(not on)
                 swatch.setToolTip(
-                    "当前由歌手色动态生成，取消左侧勾选后可点选固定颜色" if on
+                    "当前由歌手色动态生成，取消勾选后可点选固定颜色" if on
                     else "点击选色")
 
     def _wire_special_controls(self) -> None:
@@ -494,7 +496,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             link.toggled.connect(self._on_furi_link_toggled)
         self._furi_link_saved = {
             key: float(self._editors[key].value()) for key in _FURI_LINK_KEYS}
-        self._sync_dynamic_fields()
+        self._sync_follow_fields()
         self._sync_furi_link_fields()
 
     def _on_furi_link_toggled(self, checked: bool) -> None:
@@ -527,11 +529,21 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             w.setEnabled(False)
             w.setToolTip("已开启「注音描边/模糊按比例联动主词」：自动按其比例计算并禁用")
 
-    def _build_preview_pane(self) -> QVBoxLayout:
-        col = QVBoxLayout()
+    def _build_preview_pane(self) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.verticalScrollBar().setSingleStep(24)
+        self.preview_scroll = scroll
+
+        panel = QWidget()
+        col = QVBoxLayout(panel)
+        col.setContentsMargins(0, 0, 8, 0)
         col.setSpacing(7)
+
         top = QHBoxLayout()
-        title = QLabel("实时预览 · 1920×1080 PlayRes")
+        title = QLabel("实时预览")
         title.setStyleSheet("font-weight:700; color:#1E2430;")
         top.addWidget(title)
         top.addStretch(1)
@@ -551,7 +563,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self.chk_translation.setChecked(True)
         self.chk_translation.toggled.connect(lambda _v: self._schedule_preview())
         options.addWidget(self.chk_translation)
-        self.chk_multi_singer = MiuixCheckBox("多歌手渐变色（否则单歌手纯色）")
+        self.chk_multi_singer = MiuixCheckBox("多歌手渐变色")
         self.chk_multi_singer.setChecked(True)
         self.chk_multi_singer.toggled.connect(lambda _v: self._schedule_preview())
         options.addWidget(self.chk_multi_singer)
@@ -561,17 +573,38 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self.preview_canvas = _PreviewCanvas()
         self.preview_label = self.preview_canvas  # 兼容旧内部名字
         col.addWidget(self.preview_canvas)
-        self.preview_status = QLabel(
-            "第一行：已唱 overlay + 发光 shadow + 注音；第二行：未唱 base + 注音。"
-            "把鼠标放在左侧参数上滚轮只会滚动列表，不会改数值。")
-        self.preview_status.setWordWrap(True)
-        self.preview_status.setStyleSheet("color:#7E8594; font-size:12px;")
-        col.addWidget(self.preview_status)
+
+        text_title = QLabel("预览文本")
+        text_title.setStyleSheet("font-weight:700; color:#1E2430;")
+        col.addWidget(text_title)
+        text_grid = QGridLayout()
+        text_grid.setContentsMargins(0, 0, 0, 0)
+        text_grid.setHorizontalSpacing(8)
+        text_grid.setVerticalSpacing(4)
+        self.preview_text_edits: dict[str, QLineEdit] = {}
+        fields = (("line1_main", "第一行主词"),
+                  ("line1_translation", "第一行翻译"),
+                  ("line2_main", "第二行主词"),
+                  ("line2_translation", "第二行翻译"))
+        for idx, (key, label_text) in enumerate(fields):
+            lbl = QLabel(label_text)
+            lbl.setFixedWidth(82)
+            lbl.setStyleSheet("color:#5F6673; font-size:12px;")
+            edit = QLineEdit(str(template_preview.DEFAULT_PREVIEW_TEXTS[key]))
+            edit.setPlaceholderText(label_text)
+            edit.textChanged.connect(lambda _t: self._schedule_preview())
+            self.preview_text_edits[key] = edit
+            text_grid.addWidget(lbl, idx, 0, Qt.AlignVCenter)
+            text_grid.addWidget(edit, idx, 1)
+        text_grid.setColumnStretch(1, 1)
+        col.addLayout(text_grid)
         col.addStretch(1)
-        return col
+        scroll.setWidget(panel)
+        return scroll
 
     def _on_preview_background_changed(self, text: str) -> None:
-        hex_color = template_preview.PREVIEW_BACKGROUNDS.get(text, "202020")
+        hex_color = template_preview.PREVIEW_BACKGROUNDS.get(
+            text, template_preview.PREVIEW_BACKGROUNDS[template_preview.PREVIEW_BACKGROUND_DEFAULT])
         if hasattr(self, "preview_canvas"):
             self.preview_canvas.set_background("#" + hex_color)
         self._schedule_preview()
@@ -618,7 +651,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             self._set_widget(key, value)
         for key in _FURI_LINK_KEYS:
             self._editors[key].setEnabled(True)
-        self._sync_dynamic_fields()
+        self._sync_follow_fields()
         self._sync_furi_link_fields()
         self._schedule_preview(immediate=True)
 
@@ -672,18 +705,21 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             seq, self._collect(),
             bool(self.chk_translation.isChecked()),
             bool(self.chk_multi_singer.isChecked()),
-            str(self.bg_seg.current()))
-        self.preview_status.setText("正在渲染 1080p 预览（aegisub-cli → libass）…")
+            str(self.bg_seg.current()),
+            self._preview_texts())
         self._start_preview_worker()
+
+    def _preview_texts(self) -> dict:
+        return {key: edit.text() for key, edit in self.preview_text_edits.items()}
 
     def _start_preview_worker(self) -> None:
         if self._closed or self._preview_worker is not None or not self._pending_preview:
             return
-        seq, style, show_trans, multi, background = self._pending_preview
+        seq, style, show_trans, multi, background, preview_texts = self._pending_preview
         self._pending_preview = None
         workdir = self._preview_root / f"r{seq}"
         worker = _PreviewWorker(seq, style, show_trans, multi, background,
-                                workdir, self)
+                                preview_texts, workdir, self)
         worker.rendered.connect(self._on_preview_rendered)
         worker.finished.connect(worker.deleteLater)
         self._preview_worker = worker
@@ -700,17 +736,12 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             if error or not path:
                 self.preview_canvas.clear_preview(
                     "预览渲染失败（不影响保存参数）\n" + (error or "未知错误")[:500])
-                self.preview_status.setText("预览渲染失败：" + (error or "未知错误")[:500])
             else:
                 pix = QPixmap(path)
                 if pix.isNull():
                     self.preview_canvas.clear_preview("预览图片读取失败")
                 else:
                     self.preview_canvas.set_preview(pix)
-                self.preview_status.setText(
-                    f"预览已刷新（第 {seq} 次）· 1080p PlayRes · 背景："
-                    f"{self.bg_seg.current()} · "
-                    "真实 aegisub-cli + ffmpeg/libass 管线")
         try:
             shutil.rmtree(self._preview_root / f"r{seq}", ignore_errors=True)
         except OSError:

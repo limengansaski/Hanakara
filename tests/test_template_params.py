@@ -104,11 +104,11 @@ class TemplateRewriteTests(unittest.TestCase):
 
     def test_static_color_switch_replaces_dynamic_expression(self):
         p = tp.default_params()
-        p["main_shadow_fill_dynamic"] = False
+        p["main_shadow_fill_follow_singer"] = False
         p["main_shadow_fill_color"] = "#112233"
-        p["main_shadow_outline_dynamic"] = False
+        p["main_shadow_outline_follow_singer"] = False
         p["main_shadow_outline_color"] = "&H445566&"
-        p["main_base_fill_dynamic"] = False
+        p["main_base_fill_follow_singer"] = False
         p["main_base_fill_color"] = "&H778899&"
         doc = _doc()
         tp.apply_template_doc(doc, p, 1080)
@@ -119,10 +119,101 @@ class TemplateRewriteTests(unittest.TestCase):
         self.assertIn("\\1c&H778899&", _text(doc, "base"))
         self.assertNotIn("lighten_color(", _text(doc, "base"))
         # 切回动态色
-        p["main_shadow_fill_dynamic"] = True
+        p["main_shadow_fill_follow_singer"] = True
         doc2 = _doc()
         tp.apply_template_doc(doc2, p, 1080)
         self.assertIn("\\1c!grad_color(", _text(doc2, "shadow"))
+
+    def test_every_layer_supports_follow_singer_for_1c_and_3c(self):
+        slots = tp._COLOR_SLOTS
+        self.assertEqual(set(slots), {
+            "shadow", "base", "overlay", "progress_shadow", "progress_base",
+            "progress", "furigana_shadow", "furigana_base", "furigana_overlay",
+            "furigana_base_trans", "shadow_trans", "base_trans", "intro",
+            "sweep", "sweep_furigana"})
+        for name, entries in slots.items():
+            self.assertEqual([e[0] for e in entries], ["1c", "3c"], name)
+            for _slot, follow_key, color_key in entries:
+                self.assertEqual(tp.FIELD_BY_KEY[follow_key]["kind"], "bool")
+                self.assertIn(follow_key, tp.DEFAULT_STYLE_PARAMS)
+                self.assertIn(color_key, tp.DEFAULT_STYLE_PARAMS)
+
+    def test_follow_singer_defaults_match_original_template(self):
+        p = tp.default_params()
+        expected = {
+            "main_shadow_fill_follow_singer": True,
+            "main_shadow_outline_follow_singer": True,
+            "main_base_fill_follow_singer": True,
+            "main_base_outline_follow_singer": False,
+            "main_overlay_fill_follow_singer": True,
+            "main_overlay_outline_follow_singer": False,
+            "trans_shadow_fill_follow_singer": False,
+            "trans_shadow_outline_follow_singer": False,
+            "trans_base_fill_follow_singer": False,
+            "trans_base_outline_follow_singer": True,
+            "intro_fill_follow_singer": True,
+            "intro_outline_follow_singer": False,
+            "sweep_fill_follow_singer": True,
+            "sweep_outline_follow_singer": False,
+        }
+        for key, value in expected.items():
+            self.assertEqual(p[key], value, key)
+
+    def test_all_follow_true_uses_dynamic_and_false_uses_fixed_colors(self):
+        p = tp.default_params()
+        for entries in tp._COLOR_SLOTS.values():
+            for _slot, follow_key, _color_key in entries:
+                p[follow_key] = True
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 1080)
+        for name, entries in tp._COLOR_SLOTS.items():
+            for slot, _follow_key, _color_key in entries:
+                arg = tp._color_arg(_text(doc, name), slot)
+                self.assertTrue(arg and arg.startswith("!"), (name, slot, arg))
+        p = tp.default_params()
+        for entries in tp._COLOR_SLOTS.values():
+            for _slot, follow_key, _color_key in entries:
+                p[follow_key] = False
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 1080)
+        for name, entries in tp._COLOR_SLOTS.items():
+            for slot, _follow_key, color_key in entries:
+                self.assertEqual(tp._color_arg(_text(doc, name), slot), p[color_key],
+                                 (name, slot))
+
+    def test_furigana_colors_reuse_main_layer_slots(self):
+        p = tp.default_params()
+        # 改主词三层颜色与跟随状态，注音必须自动得到相同配置
+        p["main_shadow_fill_follow_singer"] = False
+        p["main_shadow_fill_color"] = "&H112233&"
+        p["main_shadow_outline_follow_singer"] = False
+        p["main_shadow_outline_color"] = "&H223344&"
+        p["main_shadow_shadow_color"] = "&H334455&"
+        p["main_base_fill_follow_singer"] = False
+        p["main_base_fill_color"] = "&H445566&"
+        p["main_base_outline_follow_singer"] = True
+        p["main_base_shadow_color"] = "&H556677&"
+        p["main_overlay_fill_follow_singer"] = False
+        p["main_overlay_fill_color"] = "&H667788&"
+        p["main_overlay_outline_follow_singer"] = True
+        p["main_overlay_shadow_color"] = "&H778899&"
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 1080)
+        for furi, main in (("furigana_shadow", "shadow"),
+                           ("furigana_base", "base"),
+                           ("furigana_overlay", "overlay"),
+                           ("furigana_base_trans", "base")):
+            for slot in ("1c", "3c", "4c"):
+                self.assertEqual(tp._color_arg(_text(doc, furi), slot),
+                                 tp._color_arg(_text(doc, main), slot),
+                                 (furi, main, slot))
+
+    def test_furigana_page_has_no_color_fields(self):
+        group = next(g for g in tp.FIELD_GROUPS if g["page"] == "注音")
+        for field in group["fields"]:
+            key = field["key"]
+            self.assertNotIn("color", key)
+            self.assertNotIn("follow_singer", key)
 
     def test_lighten_factor_is_not_resolution_scaled(self):
         p = tp.default_params()
@@ -222,7 +313,14 @@ class TemplateSettingsFallbackTests(unittest.TestCase):
             "template_style": {"main_shadow_bord": 20}}})
         self.assertEqual(d["template_style"]["main_shadow_bord"], 20)
         self.assertEqual(d["template_style"]["main_shadow_blur"], 6)
-        self.assertEqual(d["template_style"]["main_shadow_fill_dynamic"], True)
+        self.assertEqual(d["template_style"]["main_shadow_fill_follow_singer"], True)
+
+    def test_legacy_dynamic_flag_migrates_to_follow_singer(self):
+        p = tp.normalize_params({"main_shadow_fill_dynamic": False,
+                                 "intro_fill_dynamic": False})
+        self.assertFalse(p["main_shadow_fill_follow_singer"])
+        self.assertFalse(p["intro_fill_follow_singer"])
+        self.assertTrue(p["main_shadow_outline_follow_singer"])
 
     def test_top_level_furigana_syncs_into_template_style(self):
         d = settings.load_template_defaults({"template_defaults": {
@@ -287,6 +385,48 @@ class TemplatePreviewPipelineTests(unittest.TestCase):
         self.assertEqual(a["lyrics"]["pages"][0]["translation"], "")
         self.assertEqual(len(line["units"]), 3)
         self.assertTrue(all(u.get("furi") is not None for u in line["units"]))
+
+
+class TemplatePreviewTextTests(unittest.TestCase):
+    def test_preview_texts_override_main_translation_and_units(self):
+        texts = {"line1_main": "テスト", "line1_translation": "测试",
+                 "line2_main": "あいう", "line2_translation": "甲乙"}
+        project = template_preview.sample_project(multi_singer=True,
+                                                  preview_texts=texts)
+        page = project["lyrics"]["pages"][0]
+        self.assertEqual(page["original"], "テスト\nあいう")
+        self.assertEqual(page["translation"], "测试\n甲乙")
+        lines = project["artifacts"]["align"]["pages"][0]["lines"]
+        self.assertEqual([line["text"] for line in lines], ["テスト", "あいう"])
+        self.assertEqual([u["dur"] for u in lines[0]["units"]], [434, 433, 433])
+        self.assertEqual(sum(u["dur"] for u in lines[1]["units"]), 8000)
+        self.assertTrue(all(u.get("furi") == "" for u in lines[0]["units"]))
+
+    def test_preview_multi_singer_translation_gets_inline_fx_tags(self):
+        from core import alignment
+        project = template_preview.sample_project(multi_singer=True)
+        art = alignment.build(project)
+        rows = template.karaoke_rows(art, template._translation_map(project, art))
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(len(row["translation_actors"]), len(row["translation"]))
+            self.assertTrue(all(v == "星乃;月音" for v in row["translation_actors"]))
+        converted, _ = template.interleave_rows(
+            rows, template.effective_params({"countdown": False}))
+        src = template._translation_source_from_rows(converted, 3)
+        self.assertTrue(src)
+        for event in src:
+            self.assertIn("星乃;月音", event.text)
+
+    def test_preview_background_values_are_clearly_distinct(self):
+        bg = template_preview.PREVIEW_BACKGROUNDS
+        self.assertEqual(bg["纯黑"], "000000")
+        self.assertEqual(bg["深灰"], "4A4F57")
+        self.assertEqual(bg["浅灰"], "E5E8EE")
+        def rgb(name):
+            return tuple(int(bg[name][i:i + 2], 16) for i in (0, 2, 4))
+        self.assertGreater(sum(abs(a - b) for a, b in zip(rgb("深灰"), rgb("纯黑"))), 100)
+        self.assertGreater(sum(abs(a - b) for a, b in zip(rgb("浅灰"), rgb("深灰"))), 100)
 
 
 if __name__ == "__main__":

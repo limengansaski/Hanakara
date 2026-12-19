@@ -22,133 +22,109 @@ def _f(key, label, kind, default, lo=None, hi=None, step=None, hint=""):
 FIELD_GROUPS = [
     {
         "page": "通用",
-        "title": "通用 · 1080p 基准",
-        "hint": "所有数值都按 1080p 填写；应用模板时按 PlayResY / 1080 自动缩放像素值。",
+        "title": "通用",
         "fields": [
-            _f("intro_slices", "Intro 渐变切片数", "int", 64, 1, 256, 1,
-               "数量，不随分辨率缩放"),
-            _f("grad_slices", "歌手渐变切片数", "int", 8, 1, 64, 1,
-               "数量，不随分辨率缩放"),
-            _f("default_color", "无歌手兜底色", "color", "&H6D41DD&",
-               hint="静态 ASS 颜色（&HBBGGRR&）或 #RRGGBB；没有歌手配色时使用"),
-            _f("secondary_color", "次填充色（2c，兼容槽）", "color", "&H000000FF&",
-               hint="Aegisub SecondaryColour。本模板用 overlay/base 分层扫色，2c 作为兼容槽写入"),
-            _f("furigana_offset", "注音垂直偏移", "px", 18, -30, 40, 1,
-               "像素基准值；负值向下。运行时按分辨率缩放"),
-            _f("left_edge_ratio", "左边缘缓动比例", "ratio", 0.3, 0.0, 0.5, 0.05,
-               "比例，不随分辨率缩放"),
-            _f("right_edge_ratio", "右边缘缓动比例", "ratio", 0.2, 0.0, 0.5, 0.05,
-               "比例，不随分辨率缩放"),
-            _f("base_lighten", "未唱填充向白色提亮系数", "ratio", 0.9, 0.0, 1.0, 0.05,
-               "lighten_color(歌手色, 0.9)：0=原色，1=纯白；不随分辨率缩放"),
-            _f("fade_in_ms", "淡入时长", "int", 200, 0, 3000, 10, "\\fad(in,out) 的 in，毫秒"),
-            _f("fade_out_ms", "淡出时长", "int", 200, 0, 3000, 10, "\\fad(in,out) 的 out，毫秒"),
-            _f("wipe_right_px", "入场扫光右边界余量", "px", 104, 0, 400, 1,
-               "wipe_tag 的 r + 104；像素基准值"),
-            _f("wipe_left_px", "入场扫光左边界余量", "px", 4, 0, 200, 1,
-               "wipe_tag 的 l - 4；像素基准值"),
-            _f("line_scroll_px", "换行滚动位移", "px", 400, 0, 1200, 1,
-               "line_scroll 的 \\move / \\t 水平位移；像素基准值"),
-            _f("progress_pad_px", "进度条左右外扩", "px", 5, 0, 100, 1,
-               "progress 的 $sleft-5 / $sright+5；像素基准值"),
-            _f("sweep_ms", "入场扫光时长", "int", 300, 0, 2000, 10, "sweep_char 毫秒，不缩放"),
-            _f("hold_ms", "入场扫光停留时长", "int", 350, 0, 2000, 10, "sweep_char 毫秒，不缩放"),
+            _f("intro_slices", "Intro 渐变切片数", "int", 64, 1, 256, 1),
+            _f("grad_slices", "歌手渐变切片数", "int", 8, 1, 64, 1),
+            _f("default_color", "默认颜色", "color", "&H6D41DD&"),
+            _f("secondary_color", "次填充色 (2c)", "color", "&H000000FF&"),
+            _f("furigana_offset", "注音垂直偏移", "px", 18, -30, 40, 1),
+            _f("left_edge_ratio", "左边缘缓动比例", "ratio", 0.3, 0.0, 0.5, 0.05),
+            _f("right_edge_ratio", "右边缘缓动比例", "ratio", 0.2, 0.0, 0.5, 0.05),
+            _f("base_lighten", "未唱提亮系数", "ratio", 0.9, 0.0, 1.0, 0.05),
+            _f("fade_in_ms", "淡入时长", "int", 200, 0, 3000, 10),
+            _f("fade_out_ms", "淡出时长", "int", 200, 0, 3000, 10),
+            _f("wipe_right_px", "入场扫光右边界余量", "px", 104, 0, 400, 1),
+            _f("wipe_left_px", "入场扫光左边界余量", "px", 4, 0, 200, 1),
+            _f("line_scroll_px", "换行滚动位移", "px", 400, 0, 1200, 1),
+            _f("progress_pad_px", "进度条左右外扩", "px", 5, 0, 100, 1),
+            _f("sweep_ms", "扫光时长", "int", 300, 0, 2000, 10),
+            _f("hold_ms", "停留时长", "int", 350, 0, 2000, 10),
         ],
     },
     {
         "page": "主词",
-        "title": "主词拆解层（shadow / base / overlay）",
-        "hint": "主词的三层：阴影/发光层、未唱底色层、已唱扫色层；progress_* 复用这里的数值。",
+        "title": "主词",
         "fields": [
-            _f("main_shadow_bord", "阴影层描边宽度（\\bord）", "px", 11, 0, 80, 0.5),
-            _f("main_shadow_blur", "阴影层模糊半径（\\blur）", "px", 6, 0, 80, 0.5),
-            _f("main_shadow_shad", "阴影层投影距离（\\shad）", "px", 0, 0, 80, 0.5),
-            _f("main_shadow_fill_dynamic", "1c 填充跟随歌手渐变色（grad_color）", "bool", True),
-            _f("main_shadow_fill_color", "1c 固定填充色（关闭跟随时使用）", "color", "&H6D41DD&"),
-            _f("main_shadow_outline_dynamic", "3c 描边跟随歌手渐变色（grad_color）", "bool", True),
-            _f("main_shadow_outline_color", "3c 固定描边色（关闭跟随时使用）", "color", "&HFFFFFF&"),
+            _f("main_shadow_bord", "描边宽度", "px", 11, 0, 80, 0.5),
+            _f("main_shadow_blur", "模糊半径", "px", 6, 0, 80, 0.5),
+            _f("main_shadow_shad", "投影距离", "px", 0, 0, 80, 0.5),
+            _f("main_shadow_fill_color", "1c 填充色", "color", "&H6D41DD&"),
+            _f("main_shadow_fill_follow_singer", "跟随歌手色", "bool", True),
+            _f("main_shadow_outline_color", "3c 描边色", "color", "&HFFFFFF&"),
+            _f("main_shadow_outline_follow_singer", "跟随歌手色", "bool", True),
             _f("main_shadow_shadow_color", "4c 投影色", "color", "&H333333&"),
-            _f("main_base_bord", "未唱层描边宽度（\\bord）", "px", 4.5, 0, 80, 0.5),
-            _f("main_base_shad", "未唱层投影距离（\\shad）", "px", 2.5, 0, 80, 0.5),
-            _f("main_base_fill_dynamic", "1c 未唱填充由歌手色提亮（lighten_color）", "bool", True),
-            _f("main_base_fill_color", "1c 未唱固定填充色（关闭提亮时使用）", "color", "&HFFFFFF&"),
-            _f("main_base_outline_color", "3c 未唱描边色", "color", "&H6F6F6F&"),
-            _f("main_base_shadow_color", "4c 未唱投影色", "color", "&H333333&"),
-            _f("main_overlay_bord", "已唱层描边宽度（\\bord）", "px", 4.5, 0, 80, 0.5),
-            _f("main_overlay_shad", "已唱层投影距离（\\shad）", "px", 0, 0, 80, 0.5),
-            _f("main_overlay_fill_dynamic", "1c 已唱填充跟随歌手渐变色（grad_color）", "bool", True),
-            _f("main_overlay_fill_color", "1c 已唱固定填充色（关闭跟随时使用）", "color", "&H6D41DD&"),
-            _f("main_overlay_outline_color", "3c 已唱描边色", "color", "&HFFFFFF&"),
-            _f("main_overlay_shadow_color", "4c 已唱投影色", "color", "&H333333&"),
+            _f("main_base_bord", "描边宽度", "px", 4.5, 0, 80, 0.5),
+            _f("main_base_shad", "投影距离", "px", 2.5, 0, 80, 0.5),
+            _f("main_base_fill_color", "1c 填充色", "color", "&HFFFFFF&"),
+            _f("main_base_fill_follow_singer", "歌手色提亮", "bool", True),
+            _f("main_base_outline_color", "3c 描边色", "color", "&H6F6F6F&"),
+            _f("main_base_outline_follow_singer", "跟随歌手色", "bool", False),
+            _f("main_base_shadow_color", "4c 投影色", "color", "&H333333&"),
+            _f("main_overlay_bord", "描边宽度", "px", 4.5, 0, 80, 0.5),
+            _f("main_overlay_shad", "投影距离", "px", 0, 0, 80, 0.5),
+            _f("main_overlay_fill_color", "1c 填充色", "color", "&H6D41DD&"),
+            _f("main_overlay_fill_follow_singer", "跟随歌手色", "bool", True),
+            _f("main_overlay_outline_color", "3c 描边色", "color", "&HFFFFFF&"),
+            _f("main_overlay_outline_follow_singer", "跟随歌手色", "bool", False),
+            _f("main_overlay_shadow_color", "4c 投影色", "color", "&H333333&"),
         ],
     },
     {
         "page": "注音",
-        "title": "注音（Furigana）拆解层",
-        "hint": "可逐项独立微调；打开「按比例联动主词」时描边/模糊跟随主词（8/11、2/3 等原模板比例）。",
+        "title": "注音",
         "fields": [
-            _f("furi_link_main", "注音描边/模糊按比例联动主词", "bool", False),
-            _f("furi_shadow_bord", "注音阴影层描边宽度（\\bord）", "px", 8, 0, 80, 0.5),
-            _f("furi_shadow_blur", "注音阴影层模糊半径（\\blur）", "px", 4, 0, 80, 0.5),
-            _f("furi_shadow_shad", "注音阴影层投影距离（\\shad）", "px", 0, 0, 80, 0.5),
-            _f("furi_shadow_fill_dynamic", "1c 注音阴影填充跟随歌手渐变色", "bool", True),
-            _f("furi_shadow_fill_color", "1c 注音阴影固定填充色", "color", "&H6D41DD&"),
-            _f("furi_shadow_outline_dynamic", "3c 注音阴影描边跟随歌手渐变色", "bool", True),
-            _f("furi_shadow_outline_color", "3c 注音阴影固定描边色", "color", "&HFFFFFF&"),
-            _f("furi_shadow_shadow_color", "4c 注音阴影投影色", "color", "&H333333&"),
-            _f("furi_base_bord", "注音未唱层描边宽度（\\bord）", "px", 3, 0, 80, 0.5),
-            _f("furi_base_shad", "注音未唱层投影距离（\\shad）", "px", 2.5, 0, 80, 0.5),
-            _f("furi_base_fill_dynamic", "1c 注音未唱填充由歌手色提亮", "bool", True),
-            _f("furi_base_fill_color", "1c 注音未唱固定填充色", "color", "&HFFFFFF&"),
-            _f("furi_base_outline_color", "3c 注音未唱描边色", "color", "&H6F6F6F&"),
-            _f("furi_base_shadow_color", "4c 注音未唱投影色", "color", "&H333333&"),
-            _f("furi_overlay_bord", "注音已唱层描边宽度（\\bord）", "px", 3, 0, 80, 0.5),
-            _f("furi_overlay_shad", "注音已唱层投影距离（\\shad）", "px", 2.5, 0, 80, 0.5),
-            _f("furi_overlay_fill_dynamic", "1c 注音已唱填充跟随歌手渐变色", "bool", True),
-            _f("furi_overlay_fill_color", "1c 注音已唱固定填充色", "color", "&H6D41DD&"),
-            _f("furi_overlay_outline_color", "3c 注音已唱描边色", "color", "&HFFFFFF&"),
-            _f("furi_overlay_shadow_color", "4c 注音已唱投影色", "color", "&H333333&"),
-            _f("furi_base_trans_bord", "注音翻译层描边宽度（\\bord）", "px", 0, 0, 80, 0.5),
-            _f("furi_base_trans_shad", "注音翻译层投影距离（\\shad）", "px", 0, 0, 80, 0.5),
-            _f("furi_base_trans_fill_dynamic", "1c 注音翻译填充由歌手色提亮", "bool", True),
-            _f("furi_base_trans_fill_color", "1c 注音翻译固定填充色", "color", "&HFFFFFF&"),
-            _f("furi_base_trans_outline_color", "3c 注音翻译描边色", "color", "&H000000&"),
+            _f("furi_link_main", "按比例联动主词", "bool", False),
+            _f("furi_shadow_bord", "描边宽度", "px", 8, 0, 80, 0.5),
+            _f("furi_shadow_blur", "模糊半径", "px", 4, 0, 80, 0.5),
+            _f("furi_shadow_shad", "投影距离", "px", 0, 0, 80, 0.5),
+            _f("furi_base_bord", "描边宽度", "px", 3, 0, 80, 0.5),
+            _f("furi_base_shad", "投影距离", "px", 2.5, 0, 80, 0.5),
+            _f("furi_overlay_bord", "描边宽度", "px", 3, 0, 80, 0.5),
+            _f("furi_overlay_shad", "投影距离", "px", 2.5, 0, 80, 0.5),
+            _f("furi_base_trans_bord", "描边宽度", "px", 0, 0, 80, 0.5),
+            _f("furi_base_trans_shad", "投影距离", "px", 0, 0, 80, 0.5),
         ],
     },
     {
         "page": "翻译",
-        "title": "翻译层（shadow_trans / base_trans）",
-        "hint": "翻译正文的 3c 默认为脚本动态歌手渐变色；其余为静态 ASS 色。",
+        "title": "翻译",
         "fields": [
-            _f("trans_shadow_bord", "翻译阴影层描边宽度（\\bord）", "px", 6, 0, 80, 0.5),
-            _f("trans_shadow_blur", "翻译阴影层模糊半径（\\blur）", "px", 4, 0, 80, 0.5),
-            _f("trans_shadow_shad", "翻译阴影层投影距离（\\shad）", "px", 3, 0, 80, 0.5),
-            _f("trans_shadow_fill_color", "翻译阴影层 1c 填充色", "color", "&H6F6F6F&"),
-            _f("trans_shadow_outline_color", "翻译阴影层 3c 描边色", "color", "&H6F6F6F&"),
-            _f("trans_shadow_shadow_color", "翻译阴影层 4c 投影色", "color", "&H6F6F6F&"),
-            _f("trans_base_bord", "翻译正文层描边宽度（\\bord）", "px", 6, 0, 80, 0.5),
-            _f("trans_base_shad", "翻译正文层投影距离（\\shad）", "px", 0, 0, 80, 0.5),
-            _f("trans_base_fill_color", "翻译正文层 1c 填充色", "color", "&HF0F0F0&"),
-            _f("trans_base_outline_dynamic", "翻译正文层 3c 描边跟随歌手渐变色", "bool", True),
-            _f("trans_base_outline_color", "翻译正文层 3c 固定描边色", "color", "&HFFFFFF&"),
+            _f("trans_shadow_bord", "描边宽度", "px", 6, 0, 80, 0.5),
+            _f("trans_shadow_blur", "模糊半径", "px", 4, 0, 80, 0.5),
+            _f("trans_shadow_shad", "投影距离", "px", 3, 0, 80, 0.5),
+            _f("trans_shadow_fill_color", "1c 填充色", "color", "&H6F6F6F&"),
+            _f("trans_shadow_fill_follow_singer", "跟随歌手色", "bool", False),
+            _f("trans_shadow_outline_color", "3c 描边色", "color", "&H6F6F6F&"),
+            _f("trans_shadow_outline_follow_singer", "跟随歌手色", "bool", False),
+            _f("trans_shadow_shadow_color", "4c 投影色", "color", "&H6F6F6F&"),
+            _f("trans_base_bord", "描边宽度", "px", 6, 0, 80, 0.5),
+            _f("trans_base_shad", "投影距离", "px", 0, 0, 80, 0.5),
+            _f("trans_base_fill_color", "1c 填充色", "color", "&HF0F0F0&"),
+            _f("trans_base_fill_follow_singer", "跟随歌手色", "bool", False),
+            _f("trans_base_outline_color", "3c 描边色", "color", "&HFFFFFF&"),
+            _f("trans_base_outline_follow_singer", "跟随歌手色", "bool", True),
         ],
     },
     {
         "page": "开场 / 特效",
-        "title": "Intro、扫光与其它特效",
-        "hint": "进度 shadow/base/已唱 三层的描边/投影沿用「主词」页对应数值。",
+        "title": "开场 / 特效",
         "fields": [
-            _f("intro_bord", "Intro 描边宽度（\\bord）", "px", 8, 0, 80, 0.5),
-            _f("intro_shad", "Intro 投影距离（\\shad）", "px", 4, 0, 80, 0.5),
-            _f("intro_fill_dynamic", "Intro 1c 填充跟随歌手渐变色", "bool", True),
-            _f("intro_fill_color", "Intro 1c 固定填充色", "color", "&H6D41DD&"),
-            _f("intro_outline_color", "Intro 3c 描边色", "color", "&HFFFFFF&"),
-            _f("intro_shadow_color", "Intro 4c 投影色", "color", "&H333333&"),
-            _f("sweep_bord", "扫光主词描边宽度（\\bord）", "px", 4.5, 0, 80, 0.5),
-            _f("sweep_furigana_bord", "扫光注音描边宽度（\\bord）", "px", 2.5, 0, 80, 0.5),
-            _f("sweep_fill_dynamic", "扫光 1c 填充跟随歌手渐变色", "bool", True),
-            _f("sweep_fill_color", "扫光 1c 固定填充色", "color", "&H6D41DD&"),
-            _f("sweep_outline_color", "扫光 3c 描边色", "color", "&HFFFFFF&"),
+            _f("intro_bord", "描边宽度", "px", 8, 0, 80, 0.5),
+            _f("intro_shad", "投影距离", "px", 4, 0, 80, 0.5),
+            _f("intro_fill_color", "1c 填充色", "color", "&H6D41DD&"),
+            _f("intro_fill_follow_singer", "跟随歌手色", "bool", True),
+            _f("intro_outline_color", "3c 描边色", "color", "&HFFFFFF&"),
+            _f("intro_outline_follow_singer", "跟随歌手色", "bool", False),
+            _f("intro_shadow_color", "4c 投影色", "color", "&H333333&"),
+            _f("sweep_bord", "主词描边宽度", "px", 4.5, 0, 80, 0.5),
+            _f("sweep_furigana_bord", "注音描边宽度", "px", 2.5, 0, 80, 0.5),
+            _f("sweep_fill_color", "1c 填充色", "color", "&H6D41DD&"),
+            _f("sweep_fill_follow_singer", "跟随歌手色", "bool", True),
+            _f("sweep_outline_color", "3c 描边色", "color", "&HFFFFFF&"),
+            _f("sweep_outline_follow_singer", "跟随歌手色", "bool", False),
+            _f("sweep_ms", "扫光时长", "int", 300, 0, 2000, 10),
+            _f("hold_ms", "停留时长", "int", 350, 0, 2000, 10),
         ],
     },
 ]
@@ -203,6 +179,19 @@ def normalize_color(value, fallback: str) -> str:
     return str(fallback)
 
 
+# v2 的 *_dynamic 开关 → 统一 *_follow_singer 字段。旧 settings.json 自动迁移，
+# 新字段已存在时以新字段为准。
+_LEGACY_FOLLOW_ALIASES = {
+    "main_shadow_fill_dynamic": "main_shadow_fill_follow_singer",
+    "main_shadow_outline_dynamic": "main_shadow_outline_follow_singer",
+    "main_base_fill_dynamic": "main_base_fill_follow_singer",
+    "main_overlay_fill_dynamic": "main_overlay_fill_follow_singer",
+    "trans_base_outline_dynamic": "trans_base_outline_follow_singer",
+    "intro_fill_dynamic": "intro_fill_follow_singer",
+    "sweep_fill_dynamic": "sweep_fill_follow_singer",
+}
+
+
 def normalize_params(raw=None) -> dict:
     """只接受已登记的字段并夹到合法范围；缺失/坏值回退 1080p 默认值。
 
@@ -210,6 +199,15 @@ def normalize_params(raw=None) -> dict:
     DEFAULT_STYLE_PARAMS，因此所有调用点都能自然回退。
     """
     src = raw if isinstance(raw, dict) else {}
+    if src:
+        migrated = None
+        for old_key, new_key in _LEGACY_FOLLOW_ALIASES.items():
+            if old_key in src and new_key not in src:
+                if migrated is None:
+                    migrated = dict(src)
+                migrated[new_key] = src[old_key]
+        if migrated is not None:
+            src = migrated
     out = default_params()
     for key, spec in FIELD_BY_KEY.items():
         if key not in src:
@@ -323,66 +321,87 @@ def _set_num(text: str, tag: str, value) -> tuple[str, int]:
     return out, count
 
 
+def _raw_gradient(arg: str) -> str:
+    """把 !lighten_color(<grad_color(...)>, factor)! 拆回 !grad_color(...)!。"""
+    s = str(arg or "").strip()
+    prefix = "!lighten_color("
+    if not (s.startswith(prefix) and s.endswith(")!")):
+        return s
+    inner = s[len(prefix):-2]
+    depth = 0
+    for i, ch in enumerate(inner):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            grad = inner[:i].strip()
+            return ("!" + grad + "!") if grad else s
+    return s
+
+
+# (slot, follow_singer key, fixed colour key) —— 所有层的 1c / 3c 都带开关。
 _COLOR_SLOTS = {
     "shadow": [
-        ("1c", "main_shadow_fill_dynamic", "main_shadow_fill_color"),
-        ("3c", "main_shadow_outline_dynamic", "main_shadow_outline_color"),
+        ("1c", "main_shadow_fill_follow_singer", "main_shadow_fill_color"),
+        ("3c", "main_shadow_outline_follow_singer", "main_shadow_outline_color"),
     ],
     "base": [
-        ("1c", "main_base_fill_dynamic", "main_base_fill_color"),
-        ("3c", None, "main_base_outline_color"),
+        ("1c", "main_base_fill_follow_singer", "main_base_fill_color"),
+        ("3c", "main_base_outline_follow_singer", "main_base_outline_color"),
     ],
     "overlay": [
-        ("1c", "main_overlay_fill_dynamic", "main_overlay_fill_color"),
-        ("3c", None, "main_overlay_outline_color"),
+        ("1c", "main_overlay_fill_follow_singer", "main_overlay_fill_color"),
+        ("3c", "main_overlay_outline_follow_singer", "main_overlay_outline_color"),
     ],
     "progress_shadow": [
-        ("1c", "main_shadow_fill_dynamic", "main_shadow_fill_color"),
-        ("3c", "main_shadow_outline_dynamic", "main_shadow_outline_color"),
+        ("1c", "main_shadow_fill_follow_singer", "main_shadow_fill_color"),
+        ("3c", "main_shadow_outline_follow_singer", "main_shadow_outline_color"),
     ],
     "progress_base": [
-        ("1c", "main_base_fill_dynamic", "main_base_fill_color"),
-        ("3c", None, "main_base_outline_color"),
+        ("1c", "main_base_fill_follow_singer", "main_base_fill_color"),
+        ("3c", "main_base_outline_follow_singer", "main_base_outline_color"),
     ],
     "progress": [
-        ("1c", "main_overlay_fill_dynamic", "main_overlay_fill_color"),
-        ("3c", None, "main_overlay_outline_color"),
+        ("1c", "main_overlay_fill_follow_singer", "main_overlay_fill_color"),
+        ("3c", "main_overlay_outline_follow_singer", "main_overlay_outline_color"),
     ],
+    # 注音颜色统一复用主词同层配置（UI 不留任何颜色项）
     "furigana_shadow": [
-        ("1c", "furi_shadow_fill_dynamic", "furi_shadow_fill_color"),
-        ("3c", "furi_shadow_outline_dynamic", "furi_shadow_outline_color"),
+        ("1c", "main_shadow_fill_follow_singer", "main_shadow_fill_color"),
+        ("3c", "main_shadow_outline_follow_singer", "main_shadow_outline_color"),
     ],
     "furigana_base": [
-        ("1c", "furi_base_fill_dynamic", "furi_base_fill_color"),
-        ("3c", None, "furi_base_outline_color"),
+        ("1c", "main_base_fill_follow_singer", "main_base_fill_color"),
+        ("3c", "main_base_outline_follow_singer", "main_base_outline_color"),
     ],
     "furigana_overlay": [
-        ("1c", "furi_overlay_fill_dynamic", "furi_overlay_fill_color"),
-        ("3c", None, "furi_overlay_outline_color"),
+        ("1c", "main_overlay_fill_follow_singer", "main_overlay_fill_color"),
+        ("3c", "main_overlay_outline_follow_singer", "main_overlay_outline_color"),
     ],
     "furigana_base_trans": [
-        ("1c", "furi_base_trans_fill_dynamic", "furi_base_trans_fill_color"),
-        ("3c", None, "furi_base_trans_outline_color"),
+        ("1c", "main_base_fill_follow_singer", "main_base_fill_color"),
+        ("3c", "main_base_outline_follow_singer", "main_base_outline_color"),
     ],
     "shadow_trans": [
-        ("1c", None, "trans_shadow_fill_color"),
-        ("3c", None, "trans_shadow_outline_color"),
+        ("1c", "trans_shadow_fill_follow_singer", "trans_shadow_fill_color"),
+        ("3c", "trans_shadow_outline_follow_singer", "trans_shadow_outline_color"),
     ],
     "base_trans": [
-        ("1c", None, "trans_base_fill_color"),
-        ("3c", "trans_base_outline_dynamic", "trans_base_outline_color"),
+        ("1c", "trans_base_fill_follow_singer", "trans_base_fill_color"),
+        ("3c", "trans_base_outline_follow_singer", "trans_base_outline_color"),
     ],
     "intro": [
-        ("1c", "intro_fill_dynamic", "intro_fill_color"),
-        ("3c", None, "intro_outline_color"),
+        ("1c", "intro_fill_follow_singer", "intro_fill_color"),
+        ("3c", "intro_outline_follow_singer", "intro_outline_color"),
     ],
     "sweep": [
-        ("1c", "sweep_fill_dynamic", "sweep_fill_color"),
-        ("3c", None, "sweep_outline_color"),
+        ("1c", "sweep_fill_follow_singer", "sweep_fill_color"),
+        ("3c", "sweep_outline_follow_singer", "sweep_outline_color"),
     ],
     "sweep_furigana": [
-        ("1c", "sweep_fill_dynamic", "sweep_fill_color"),
-        ("3c", None, "sweep_outline_color"),
+        ("1c", "sweep_fill_follow_singer", "sweep_fill_color"),
+        ("3c", "sweep_outline_follow_singer", "sweep_outline_color"),
     ],
 }
 
@@ -393,12 +412,38 @@ _FOUR_C = {
     "progress_shadow": "main_shadow_shadow_color",
     "progress_base": "main_base_shadow_color",
     "progress": "main_overlay_shadow_color",
-    "furigana_shadow": "furi_shadow_shadow_color",
-    "furigana_base": "furi_base_shadow_color",
-    "furigana_overlay": "furi_overlay_shadow_color",
+    "furigana_shadow": "main_shadow_shadow_color",
+    "furigana_base": "main_base_shadow_color",
+    "furigana_overlay": "main_overlay_shadow_color",
+    "furigana_base_trans": "main_base_shadow_color",
     "shadow_trans": "trans_shadow_shadow_color",
     "intro": "intro_shadow_color",
 }
+
+# 开启 follow_singer 时，从哪里取该行的 grad_color 动态参数：
+# 1c/3c 表示取该模板行原本的 1c/3c 参数；CENTER 表示非切片行使用中心渐变。
+_DYNAMIC_ARG_FROM = {
+    "shadow": {"1c": "1c", "3c": "1c"},
+    "base": {"1c": "1c", "3c": "1c"},
+    "overlay": {"1c": "1c", "3c": "1c"},
+    "progress_shadow": {"1c": "1c", "3c": "1c"},
+    "progress_base": {"1c": "1c", "3c": "1c"},
+    "progress": {"1c": "1c", "3c": "1c"},
+    "furigana_shadow": {"1c": "1c", "3c": "1c"},
+    "furigana_base": {"1c": "1c", "3c": "1c"},
+    "furigana_overlay": {"1c": "1c", "3c": "1c"},
+    "furigana_base_trans": {"1c": "1c", "3c": "1c"},
+    "shadow_trans": {"1c": "CENTER", "3c": "CENTER"},
+    "base_trans": {"1c": "3c", "3c": "3c"},
+    "intro": {"1c": "1c", "3c": "1c"},
+    "sweep": {"1c": "1c", "3c": "1c"},
+    "sweep_furigana": {"1c": "1c", "3c": "1c"},
+}
+
+# 这些行的 3c 是从 1c 的 lighten_color(grad_color(...), factor) 里拆出纯渐变。
+_RAW_GRADIENT_3C = frozenset({
+    "base", "progress_base", "furigana_base", "furigana_base_trans",
+})
 
 _NUM_TAG_MAP = {
     "intro": {"bord": "intro_bord", "shad": "intro_shad"},
@@ -440,6 +485,21 @@ _BAND_PAD_LAYER = {
 def _color_arg(text: str, slot: str) -> str | None:
     m = re.search(r"\\" + re.escape(slot) + r"([^\\}]*)", text)
     return m.group(1).strip() if m else None
+
+
+def _dynamic_arg_for(name: str, slot: str, slot_args: dict) -> str | None:
+    """返回开启「跟随歌手色」时该层该槽要写入的 !grad_color(...)! 表达式。"""
+    source = _DYNAMIC_ARG_FROM.get(name, {}).get(slot)
+    if source is None:
+        return None
+    if source == "CENTER":
+        return "!grad_color($si, line, $center)!"
+    arg = slot_args.get(source)
+    if arg is None:
+        return None
+    if name in _RAW_GRADIENT_3C and slot == "3c":
+        return _raw_gradient(arg)
+    return arg
 
 
 def _set_color_arg(text: str, slot: str, value: str) -> str:
@@ -585,16 +645,20 @@ def apply_template_doc(doc, params=None, play_res_y=1080.0,
         if layer and layer in pads:
             text = _replace_band_pads(text, pads[layer])
 
-        # --- 1c / 3c 颜色：动态歌手色与静态覆盖 --------------------------
-        for slot, dyn_key, color_key in _COLOR_SLOTS.get(name, []):
-            arg = _color_arg(text, slot)
-            if arg is None:
-                continue
-            if dyn_key is not None and bool(p.get(dyn_key)):
-                use = arg  # 保留原模板的动态表达式（提亮系数已替换）
-            else:
-                use = str(p.get(color_key) or arg)
-            text = _set_color_arg(text, slot, use)
+        # --- 1c / 3c 颜色：跟随歌手色 / 静态固定色 ------------------------
+        slots = _COLOR_SLOTS.get(name, [])
+        if slots:
+            slot_args = {slot: _color_arg(text, slot) for slot, _, _ in slots}
+            for slot, follow_key, color_key in slots:
+                arg = slot_args.get(slot)
+                if arg is None:
+                    continue
+                if bool(p.get(follow_key)):
+                    # 从该行的 grad_color 原参数生成动态表达式（1c 提亮/3c 渐变）
+                    use = _dynamic_arg_for(name, slot, slot_args) or arg
+                else:
+                    use = str(p.get(color_key) or arg)
+                text = _set_color_arg(text, slot, use)
 
         # --- 4c：模板中有就替换，没有就补上（shad=0 时本来不可见）--------
         color4 = _FOUR_C.get(name)
