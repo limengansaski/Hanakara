@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from . import storage
+from . import storage, template_params
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _GPU_LINE_RE = re.compile(r"DeviceId\s*#(\d+)\s*:\s*(.+?)(?:\s*\(PCI.*)?$")
@@ -112,6 +112,9 @@ DEFAULT_TEMPLATE_PARAMS = {
     "play_res": [1920, 1080],
     "singer_color": True,
     "furigana_offset": 18,
+    # 模板观感（1080p 基准）参数；旧 settings.json 无此字段时由
+    # load_template_defaults 自动回退到 template_params 的默认值。
+    "template_style": template_params.default_params(),
 }
 
 _DEFAULTS = {
@@ -346,11 +349,42 @@ def load_template_defaults(data: dict | None = None) -> dict:
             out["furigana_offset"] = max(-30, min(40, int(raw["furigana_offset"])))
         except (TypeError, ValueError):
             pass
+    # 模板观感参数：旧配置没有 template_style 字段 -> normalize_params(None)
+    # 回退到 1080p 默认值；有该字段但缺个别键则逐个回退。
+    raw_style = raw.get("template_style")
+    style = template_params.normalize_params(
+        raw_style if isinstance(raw_style, dict) else None)
+    if "furigana_offset" in raw:
+        style["furigana_offset"] = out["furigana_offset"]
+    else:
+        try:
+            out["furigana_offset"] = max(
+                -30, min(40, int(style.get("furigana_offset", 18))))
+        except (TypeError, ValueError):
+            pass
+        style["furigana_offset"] = out["furigana_offset"]
+    out["template_style"] = style
     return out
 
 
 ASS_BASE_FONTSIZE = 100.0
 
+
+def load_template_style(data: dict | None = None) -> dict:
+    """1080p 基准的模板观感参数；旧配置缺字段时自动回退到默认值。"""
+    return dict(load_template_defaults(data).get("template_style") or {})
+
+
+def save_template_style(style: dict) -> dict:
+    """把 1080p 基准模板观感参数写回 settings.json，并同步 furigana_offset。"""
+    data = load()
+    td = load_template_defaults(data)
+    normalized = template_params.normalize_params(style)
+    td["template_style"] = normalized
+    td["furigana_offset"] = int(normalized["furigana_offset"])
+    data["template_defaults"] = td
+    save(data)
+    return normalized
 
 def furigana_gap_px(base_px: float, furi_h: float, offset: int) -> float:
     """按 ASS K1 基准字号 100 把 furigana_offset 换算为预渲染假名与正文间的像素间距。"""

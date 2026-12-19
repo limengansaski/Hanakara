@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from core import assfile, colors, lyric_search, render as render_core, settings, singers, styles as style_lib
+from core import assfile, colors, lyric_search, render as render_core, settings, singers, styles as style_lib, template_params
 from . import dialogs
 from .color_picker import ColorPickerDialog
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
@@ -923,6 +923,10 @@ class SettingsDialog(dialogs.MiuixDialog):
         card.v.addLayout(grid)
 
         btn_row = QHBoxLayout()
+        self.btn_style_params = button("模板观感参数…", "Secondary")
+        self.btn_style_params.setToolTip("可视化编辑 1c/2c/3c/4c、描边、模糊、投影、提亮系数等，并实时预览")
+        self.btn_style_params.clicked.connect(self._edit_template_style)
+        btn_row.addWidget(self.btn_style_params)
         self.btn_reset_params = button("恢复默认参数", "Ghost")
         self.btn_reset_params.clicked.connect(self._reset_params)
         btn_row.addWidget(self.btn_reset_params)
@@ -933,7 +937,20 @@ class SettingsDialog(dialogs.MiuixDialog):
         return page
 
     def _reset_params(self) -> None:
+        self._template_style_edit = template_params.default_params()
         self._apply_params_to_ui(copy.deepcopy(settings.DEFAULT_TEMPLATE_PARAMS))
+
+    def _edit_template_style(self) -> None:
+        from .template_style_dialog import TemplateStyleDialog
+        initial = copy.deepcopy(
+            getattr(self, "_template_style_edit", None)
+            or template_params.default_params())
+        initial["furigana_offset"] = int(self.spin_furigana_offset.value())
+        dlg = TemplateStyleDialog(initial, self)
+        if dlg.exec():
+            self._template_style_edit = dlg.result_params()
+            self.spin_furigana_offset.setValue(
+                int(self._template_style_edit["furigana_offset"]))
 
     # -------------------------------------------------------- 歌手管理
     def _build_singers_page(self) -> QWidget:
@@ -1789,6 +1806,10 @@ class SettingsDialog(dialogs.MiuixDialog):
         if hasattr(self, "spin_furigana_offset"):
             self.spin_furigana_offset.setValue(
                 max(-30, min(40, int(params.get("furigana_offset", 18)))))
+        self._template_style_edit = template_params.normalize_params(
+            params.get("template_style"))
+        self._template_style_edit["furigana_offset"] = max(
+            -30, min(40, int(params.get("furigana_offset", 18))))
 
     def _apply_lyric_search_to_ui(self, data: dict) -> None:
         ls = settings.load_lyric_search(data)
@@ -1841,6 +1862,9 @@ class SettingsDialog(dialogs.MiuixDialog):
 
     def _collect_params(self) -> dict:
         res = [1920, 1080] if self.play_res.currentIndex() == 0 else [2560, 1440]
+        style = copy.deepcopy(getattr(self, "_template_style_edit", None)
+                             or template_params.default_params())
+        style["furigana_offset"] = int(self.spin_furigana_offset.value())
         return {
             "advance": int(self.spins["advance"].value()),
             "extend": int(self.spins["extend"].value()),
@@ -1850,6 +1874,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             "play_res": res,
             "singer_color": bool(self.chk_singer.isChecked()),
             "furigana_offset": int(self.spin_furigana_offset.value()),
+            "template_style": template_params.normalize_params(style),
         }
 
     def _collect_render_defaults(self) -> dict:

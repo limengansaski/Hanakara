@@ -512,7 +512,10 @@ class TemplatePage(QWidget):
         row.setSpacing(8)
         self.btn_styles = button("样式管理器", "Secondary")
         self.btn_singers = button("歌手管理器", "Secondary")
-        for btn in (self.btn_styles, self.btn_singers):
+        self.btn_template_style = button("模板参数", "Secondary")
+        self.btn_template_style.setToolTip(
+            "可视化编辑 1080p 基准的模板参数（1c/2c/3c/4c、描边、模糊、投影等）并实时预览")
+        for btn in (self.btn_styles, self.btn_singers, self.btn_template_style):
             btn.setFixedHeight(30)
             row.addWidget(btn)
         row.addStretch(1)
@@ -544,6 +547,7 @@ class TemplatePage(QWidget):
 
         self.btn_styles.clicked.connect(self._open_style_manager)
         self.btn_singers.clicked.connect(self._open_singer_manager)
+        self.btn_template_style.clicked.connect(self._open_template_style_editor)
         return card
 
     def _build_lines_card(self) -> Card:
@@ -1161,6 +1165,7 @@ class TemplatePage(QWidget):
             "translation": self._translation_config(),
             "extras": self._extras_config(),
             "furigana_offset": int(defaults.get("furigana_offset", 18)),
+            "template_style": defaults.get("template_style") or {},
         }
 
     def on_settings_updated(self) -> None:
@@ -2799,6 +2804,16 @@ class TemplatePage(QWidget):
         self.notified.emit(f"已导出最终 ASS：{Path(target).name}")
 
     # ------------------------------------------------------------------ 管理器
+    def _open_template_style_editor(self) -> None:
+        from .template_style_dialog import TemplateStyleDialog
+        initial = settings.load_template_style()
+        dlg = TemplateStyleDialog(initial, self)
+        if dlg.exec():
+            settings.save_template_style(dlg.result_params())
+            self.on_settings_updated()
+            self.status_hint.setText("模板观感参数已保存：重新应用模板后生效")
+            self.notified.emit("模板观感参数已保存")
+
     def _open_style_manager(self) -> None:
         if not self.project:
             self.notified.emit("先打开工程")

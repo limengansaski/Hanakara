@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import alignment, assfile, audio, preview, reading, render, settings, singers, styles, template, timing  # noqa: E402
+from core import alignment, assfile, audio, preview, projects, reading, render, settings, singers, styles, template, timing  # noqa: E402
 
 
 class AlignmentTests(unittest.TestCase):
@@ -294,7 +294,8 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                     mock.patch.object(style_lib, "LIBRARY_DIR", lib_dir), \
                     mock.patch.object(style_lib, "LEGACY_PATH", legacy_styles), \
                     mock.patch.object(settings, "SETTINGS_PATH", settings_cfg), \
-                    mock.patch.object(storage, "DATA", Path(tmp)):
+                    mock.patch.object(storage, "DATA", Path(tmp)), \
+                    mock.patch.object(projects, "PROJECTS", Path(tmp) / "projects"):
                 proj = {
                     "id": "jit1",
                     "singers": [

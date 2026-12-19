@@ -1,0 +1,280 @@
+"""模板观感参数：1080p 基准缩放、clip pad、颜色模式切换与旧配置回退。"""
+from __future__ import annotations
+
+import copy
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core import assfile, projects, settings, template, template_params as tp  # noqa: E402
+from core import template_preview  # noqa: E402
+
+
+def _doc():
+    return assfile.load(template.builtin_template())
+
+
+def _text(doc, name):
+    return next(e.text for e in doc.events if e.name == name)
+
+
+class TemplateParamScalingTests(unittest.TestCase):
+    def test_every_field_has_metadata_and_default(self):
+        self.assertEqual(set(tp.DEFAULT_STYLE_PARAMS), set(tp.FIELD_BY_KEY))
+        for group in tp.FIELD_GROUPS:
+            for field in group["fields"]:
+                self.assertEqual(tp.DEFAULT_STYLE_PARAMS[field["key"]], field["default"])
+        self.assertEqual(tp.DEFAULT_STYLE_PARAMS, tp.normalize_params(None))
+
+    def test_1080p_baseline_resolution_samples(self):
+        for height, scale in ((720, 2 / 3), (1080, 1.0), (1440, 4 / 3), (2160, 2.0)):
+            with self.subTest(height=height):
+                sp = tp.scaled_params({}, height)
+                self.assertAlmostEqual(tp.resolution_scale(height), scale, places=6)
+                self.assertAlmostEqual(sp["main_shadow_bord"], 11 * scale, places=2)
+                self.assertAlmostEqual(sp["main_shadow_blur"], 6 * scale, places=2)
+                self.assertAlmostEqual(sp["main_base_bord"], 4.5 * scale, places=2)
+                self.assertAlmostEqual(sp["furigana_offset"], 18 * scale, places=2)
+                self.assertAlmostEqual(sp["wipe_right_px"], 104 * scale, places=1)
+                self.assertAlmostEqual(sp["line_scroll_px"], 400 * scale, places=1)
+                self.assertAlmostEqual(sp["progress_pad_px"], 5 * scale, places=2)
+
+    def test_non_pixel_values_do_not_scale(self):
+        s = tp.scaled_params({}, 2160)
+        self.assertEqual(s["intro_slices"], 64)
+        self.assertEqual(s["grad_slices"], 8)
+        self.assertEqual(s["fade_in_ms"], 200)
+        self.assertEqual(s["fade_out_ms"], 200)
+        self.assertEqual(s["sweep_ms"], 300)
+        self.assertEqual(s["hold_ms"], 350)
+        self.assertAlmostEqual(s["base_lighten"], 0.9)
+        self.assertAlmostEqual(s["left_edge_ratio"], 0.3)
+        self.assertAlmostEqual(s["right_edge_ratio"], 0.2)
+
+    def test_clip_pad_is_never_less_than_scaled_bord_plus_blur(self):
+        for height in (720, 1080, 1440, 2160):
+            with self.subTest(height=height):
+                s = tp.scaled_params({}, height)
+                pads = tp.clip_pads({}, height, scaled=s)
+                for layer, (b, blur, base) in tp.CLIP_BASE_PADS.items():
+                    stroke = s[b] + (s[blur] if blur else 0)
+                    self.assertGreaterEqual(pads[layer], stroke - 1e-9, layer)
+                    self.assertGreaterEqual(pads[layer], int(base * height / 1080), layer)
+        self.assertEqual(tp.clip_pads({}, 1080)["shadow"], 17)
+        self.assertEqual(tp.clip_pads({}, 2160)["shadow"], 34)
+        self.assertGreater(tp.clip_pads({}, 2160)["intro"], tp.clip_pads({}, 1080)["intro"])
+
+    def test_invalid_scale_and_bad_values_fall_back(self):
+        self.assertEqual(tp.resolution_scale(0), 1.0)
+        self.assertEqual(tp.resolution_scale(None), 1.0)
+        p = tp.normalize_params({"main_shadow_bord": "not-a-number",
+                                 "intro_slices": 99999, "fade_in_ms": -5})
+        self.assertEqual(p["main_shadow_bord"], 11)
+        self.assertEqual(p["intro_slices"], 256)
+        self.assertEqual(p["fade_in_ms"], 0)
+
+    def test_furigana_link_main_ratios(self):
+        p = tp.default_params()
+        p["main_shadow_bord"] = 22
+        p["main_shadow_blur"] = 12
+        p["main_base_bord"] = 9
+        p["main_overlay_bord"] = 9
+        p["furi_link_main"] = True
+        s = tp.scaled_params(p, 1080)
+        self.assertAlmostEqual(s["furi_shadow_bord"], 16.0)
+        self.assertAlmostEqual(s["furi_shadow_blur"], 8.0)
+        self.assertAlmostEqual(s["furi_base_bord"], 6.0)
+        self.assertAlmostEqual(s["furi_overlay_bord"], 6.0)
+
+
+class TemplateRewriteTests(unittest.TestCase):
+    def test_dynamic_color_expression_is_default(self):
+        doc = _doc()
+        tp.apply_template_doc(doc, {}, 1080)
+        self.assertIn("\\1c!grad_color(", _text(doc, "shadow"))
+        self.assertIn("\\3c!grad_color(", _text(doc, "shadow"))
+        self.assertIn("lighten_color(", _text(doc, "base"))
+
+    def test_static_color_switch_replaces_dynamic_expression(self):
+        p = tp.default_params()
+        p["main_shadow_fill_dynamic"] = False
+        p["main_shadow_fill_color"] = "#112233"
+        p["main_shadow_outline_dynamic"] = False
+        p["main_shadow_outline_color"] = "&H445566&"
+        p["main_base_fill_dynamic"] = False
+        p["main_base_fill_color"] = "&H778899&"
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 1080)
+        shadow = _text(doc, "shadow")
+        self.assertIn("\\1c&H332211&", shadow)  # #112233 -> ASS BBGGRR
+        self.assertIn("\\3c&H445566&", shadow)
+        self.assertNotIn("\\1c!grad_color(", shadow)
+        self.assertIn("\\1c&H778899&", _text(doc, "base"))
+        self.assertNotIn("lighten_color(", _text(doc, "base"))
+        # 切回动态色
+        p["main_shadow_fill_dynamic"] = True
+        doc2 = _doc()
+        tp.apply_template_doc(doc2, p, 1080)
+        self.assertIn("\\1c!grad_color(", _text(doc2, "shadow"))
+
+    def test_lighten_factor_is_not_resolution_scaled(self):
+        p = tp.default_params()
+        p["base_lighten"] = 0.5
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 2160)
+        self.assertIn(", 0.5)!", _text(doc, "base"))
+        self.assertNotIn(", 0.5000)!", _text(doc, "base"))
+
+    def test_rewrite_scales_geometry_with_playres_y(self):
+        doc = _doc()
+        tp.apply_template_doc(doc, {}, 2160)
+        shadow = _text(doc, "shadow")
+        self.assertIn("\\bord22", shadow)
+        self.assertIn("\\blur12", shadow)
+        self.assertIn("\\fad(200,200)", shadow)
+        self.assertIn('recall("grad_slices")),34)', shadow)
+        self.assertIn("\\bord16", _text(doc, "intro"))
+        self.assertIn('recall("intro_slices")),16)', _text(doc, "intro"))
+        self.assertIn('remember("furigana_offset", 36)',
+                      next(e.text for e in doc.events if e.comment and "remember" in e.text))
+        self.assertIn("prog_tag(line, $sleft-10, $sright+10", _text(doc, "progress"))
+        self.assertIn("$center-800", _text(doc, "line_scroll"))
+        self.assertIn("sweep_char(line, $center, 300, 350)", _text(doc, "sweep"))
+        self.assertIn("\\bord9", _text(doc, "base"))
+        self.assertIn("\\bord12", _text(doc, "base_trans"))
+        self.assertIn("\\bord6", _text(doc, "furigana_base"))
+        self.assertIn("\\bord16", _text(doc, "furigana_shadow"))
+        self.assertIn("\\blur8", _text(doc, "furigana_shadow"))
+
+    def test_rewrite_defaults_at_1080_are_template_baseline(self):
+        doc = _doc()
+        tp.apply_template_doc(doc, {}, 1080)
+        self.assertIn("\\bord11", _text(doc, "shadow"))
+        self.assertIn("\\blur6", _text(doc, "shadow"))
+        self.assertIn('recall("grad_slices")),17)', _text(doc, "shadow"))
+        self.assertIn("\\bord4.5", _text(doc, "base"))
+        self.assertIn("\\bord6", _text(doc, "base_trans"))
+        self.assertIn("\\bord3", _text(doc, "furigana_base"))
+        self.assertIn("\\bord8", _text(doc, "intro"))
+        self.assertIn('remember("intro_slices", 64)', next(
+            e.text for e in doc.events if e.comment and "remember" in e.text))
+        self.assertIn('"default_color", "&H6D41DD&"', next(
+            e.text for e in doc.events if e.comment and "remember" in e.text))
+
+    def test_second_and_fourth_color_overrides_are_written(self):
+        p = tp.default_params()
+        p["secondary_color"] = "&H102030&"
+        p["main_base_shadow_color"] = "&HABCDEF&"
+        p["main_shadow_shadow_color"] = "&HABCDEF&"
+        doc = _doc()
+        tp.apply_template_doc(doc, p, 1080)
+        self.assertIn("\\2c&H102030&", _text(doc, "base"))
+        self.assertIn("\\4c&HABCDEF&", _text(doc, "base"))
+        self.assertIn("\\4c&HABCDEF&", _text(doc, "shadow"))  # 补上的 4c 槽
+
+    def test_apply_is_idempotent(self):
+        doc = _doc()
+        tp.apply_template_doc(doc, {"main_shadow_bord": 16}, 1440)
+        once = [e.text for e in doc.events]
+        tp.apply_template_doc(doc, {"main_shadow_bord": 16}, 1440)
+        self.assertEqual(once, [e.text for e in doc.events])
+
+    def test_merge_injects_scaled_values_for_target_playres(self):
+        project = {
+            "id": "tpl-scale-test",
+            "lyrics": {"pages": [{"name": "主词", "original": "あい"}]},
+            "artifacts": {"align": {"pages": [{"name": "主词", "lines": [{
+                "start": 1000, "end": 4000, "text": "あい",
+                "units": [{"base": "あ", "furi": "", "dur": 1000},
+                          {"base": "い", "furi": "", "dur": 2000}],
+            }]}]}},
+            "singers": [],
+        }
+        params = {"countdown": False, "sweep": False,
+                  "translation": {"enabled": False, "auto": False}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(template, "_target_play_res",
+                                  return_value=(1280, 720)), \
+                mock.patch.object(projects, "PROJECTS", Path(tmp) / "projects"):
+            doc, stats = template._merge(project, params, lambda _m: None)
+        self.assertEqual(stats["play_res"], [1280, 720])
+        shadow = _text(doc, "shadow")
+        self.assertIn("\\bord7.333", shadow)
+        self.assertIn("\\blur4", shadow)
+        self.assertIn('recall("grad_slices")),12)', shadow)
+
+
+class TemplateSettingsFallbackTests(unittest.TestCase):
+    def test_old_settings_without_template_style_use_defaults(self):
+        d = settings.load_template_defaults({"template_defaults": {"advance": 123}})
+        self.assertEqual(d["advance"], 123)
+        self.assertEqual(d["template_style"], tp.default_params())
+
+    def test_partial_style_fills_missing_fields(self):
+        d = settings.load_template_defaults({"template_defaults": {
+            "template_style": {"main_shadow_bord": 20}}})
+        self.assertEqual(d["template_style"]["main_shadow_bord"], 20)
+        self.assertEqual(d["template_style"]["main_shadow_blur"], 6)
+        self.assertEqual(d["template_style"]["main_shadow_fill_dynamic"], True)
+
+    def test_top_level_furigana_syncs_into_template_style(self):
+        d = settings.load_template_defaults({"template_defaults": {
+            "furigana_offset": -99}})
+        self.assertEqual(d["furigana_offset"], -30)
+        self.assertEqual(d["template_style"]["furigana_offset"], -30)
+
+    def test_style_only_furigana_flows_to_legacy_top_level(self):
+        d = settings.load_template_defaults({"template_defaults": {
+            "template_style": {"furigana_offset": 7}}})
+        self.assertEqual(d["furigana_offset"], 7)
+        self.assertEqual(d["template_style"]["furigana_offset"], 7)
+
+    def test_save_template_style_roundtrips_to_user_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                style = tp.default_params()
+                style["main_shadow_bord"] = 20
+                saved = settings.save_template_style(style)
+                loaded = settings.load()
+                self.assertEqual(saved["main_shadow_bord"], 20)
+                self.assertEqual(loaded["template_defaults"]["template_style"]["main_shadow_bord"], 20)
+                self.assertEqual(loaded["template_defaults"]["furigana_offset"], 18)
+                self.assertTrue(cfg.is_file())
+
+
+@unittest.skipUnless(template.toolchain_info().get("ok") and shutil.which("ffmpeg"),
+                     "需要 aegisub-cli/automation 与 ffmpeg 才能跑真实预览")
+class TemplatePreviewPipelineTests(unittest.TestCase):
+    def test_real_1080p_preview_pipeline_returns_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = template_preview.render_preview(
+                Path(tmp), tp.default_params(), show_translation=True,
+                multi_singer=True)
+            self.assertTrue(path.is_file())
+            self.assertGreater(path.stat().st_size, 10000)
+            head = path.read_bytes()[:3]
+            self.assertIn(head, (b"\xff\xd8\xff", b"\x89PN"))
+            from PIL import Image
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (1280, 720))
+
+    def test_sample_project_toggles_translation_and_singer_mode(self):
+        a = template_preview.sample_project(show_translation=False,
+                                            multi_singer=False)
+        line = a["artifacts"]["align"]["pages"][0]["lines"][0]
+        self.assertEqual(line["actor"], "星乃")
+        self.assertEqual(a["lyrics"]["pages"][0]["translation"], "")
+        self.assertEqual(len(line["units"]), 3)
+        self.assertTrue(all(u.get("furi") is not None for u in line["units"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

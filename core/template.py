@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import alignment, assfile, audio, colors, projects, settings, singers, storage, timing
+from . import alignment, assfile, audio, colors, projects, settings, singers, storage, template_params, timing
 from . import styles as style_lib
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -1751,7 +1751,19 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     if not template_path.is_file():
         raise TemplateError(f"模板文件不存在：{template_path}")
     doc = assfile.load(template_path)
-    _apply_furigana_offset(doc, params, log)
+    # PlayRes 必须与目标视频分辨率一致，避免 aegisub-cli 的坐标/宽度测量漂移
+    target_w, target_h = _target_play_res(project, params, log)
+    doc.info["PlayResX"] = str(target_w)
+    doc.info["PlayResY"] = str(target_h)
+    doc.info.setdefault("ScriptType", "v4.00+")
+    doc.info.setdefault("WrapStyle", "0")
+    doc.info.setdefault("ScaledBorderAndShadow", "yes")
+    # 配置永远按 1080p 基准保存；这里按 PlayResY/1080 自动缩放并写入 Lua 模板。
+    applied_style = template_params.apply_template_doc(
+        doc, params.get("template_style"), target_h,
+        furigana_offset=params.get("furigana_offset"))
+    if target_h != 1080:
+        log(f"模板像素参数按 PlayResY 缩放：×{applied_style['scale']:.3f}")
     added = _ensure_styles(doc, log)
     own_colors = _template_own_colors(doc)
     if own_colors:
@@ -1762,14 +1774,6 @@ def _merge(project: dict, params: dict, log) -> tuple[assfile.AssFile, dict]:
     # 样式管理器保存的“当前脚本”样式优先，再做字体归一，
     # 保证 Aegisub 测量与 libass 渲染使用同一个真实字体。
     project_style_changes = apply_project_styles(doc, project, log)
-
-    # PlayRes 必须与目标视频分辨率一致，避免 aegisub-cli 的坐标/宽度测量漂移
-    target_w, target_h = _target_play_res(project, params, log)
-    doc.info["PlayResX"] = str(target_w)
-    doc.info["PlayResY"] = str(target_h)
-    doc.info.setdefault("ScriptType", "v4.00+")
-    doc.info.setdefault("WrapStyle", "0")
-    doc.info.setdefault("ScaledBorderAndShadow", "yes")
 
     rows = karaoke_rows(_artifact(project), _translation_map(
         project, _artifact(project)))
