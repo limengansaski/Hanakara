@@ -424,9 +424,27 @@ QComboBox, QSpinBox, QDoubleSpinBox {
 QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 1px solid #D7E3FF; background: #FFFFFF;
 }
-QSpinBox::up-button, QSpinBox::down-button,
-QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
-    width: 18px;
+/* 原生数值框：明确指定右上/右下位置。Qt 的 QSS 对 spin 按钮的 height:50%
+   解析有误（会算出越界的负起点的下按钮热区），不要设置百分比高度，
+   让样式按控件实际高度自动均分上下两半。 */
+QSpinBox, QDoubleSpinBox { padding-right: 22px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    background: transparent;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border: none;
+    background: transparent;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
+    background: #EAEFF8;
 }
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView {

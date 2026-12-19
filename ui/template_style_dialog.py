@@ -13,38 +13,15 @@ from pathlib import Path
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QColorDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
+    QColorDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
 from core import colors, template_params, template_preview
 from . import dialogs
-from .miuix import MiuixCheckBox
+from .miuix import MiuixCheckBox, MiuixDoubleSpinBox, MiuixSpinBox
 from .widgets import Segmented, button
-
-
-class _WheelIgnoreMixin:
-    """统一的鼠标滚轮过滤：滚轮只滚外层滚动区，绝不改数值。
-
-    Qt 的 wheel event 在被忽略（event.ignore()）后会自动向父滚动区域传播；
-    不要在这个事件里 return True（那会吞掉滚动）。
-    """
-
-    def wheelEvent(self, event):  # noqa: N802
-        event.ignore()
-
-
-class _SafeSpinBox(_WheelIgnoreMixin, QSpinBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.StrongFocus)
-
-
-class _SafeDoubleSpinBox(_WheelIgnoreMixin, QDoubleSpinBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFocusPolicy(Qt.StrongFocus)
 
 
 class _PreviewCanvas(QWidget):
@@ -446,7 +423,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             self._editors[key] = w
             return w
         if kind == "int":
-            w = _SafeSpinBox()
+            w = MiuixSpinBox()
             w.setRange(int(spec["lo"]), int(spec["hi"]))
             w.setSingleStep(max(1, int(spec.get("step") or 1)))
             if key.endswith("_ms"):
@@ -455,7 +432,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             w.valueChanged.connect(lambda _v: self._schedule_preview())
             self._editors[key] = w
             return w
-        w = _SafeDoubleSpinBox()
+        w = MiuixDoubleSpinBox()
         w.setDecimals(2)
         w.setRange(float(spec["lo"]), float(spec["hi"]))
         w.setSingleStep(float(spec.get("step") or 0.5))

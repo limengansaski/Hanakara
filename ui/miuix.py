@@ -10,8 +10,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QComboBox,
-    QFrame, QListWidget, QListWidgetItem, QRadioButton, QSizePolicy,
-    QSpinBox, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QDoubleSpinBox, QFrame, QListWidget, QListWidgetItem, QRadioButton,
+    QSizePolicy, QSpinBox, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from .icons import paint_icon
@@ -213,9 +213,10 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
 """
 
 _SPIN_QSS = """
-QSpinBox { padding-right: 24px; }
-QSpinBox::up-button, QSpinBox::down-button {
-    width: 0px; border: none; background: transparent;
+QSpinBox, QDoubleSpinBox { padding-right: 24px; }
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+    width: 0px; height: 0px; border: none; background: transparent;
 }
 """
 
@@ -566,21 +567,22 @@ class MiuixComboBox(QComboBox):
         p.end()
 
 
-class MiuixSpinBox(QSpinBox):
-    """去掉系统上下小按钮，右侧自绘两条 chevron；点击可加减。"""
+class _MiuixSpinMixin:
+    """自绘右侧 ^ / v 双箭头的共同行为（QSpinBox 与 QDoubleSpinBox 共用）。
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    原生按钮全部隐藏，命中区域与绘制区域一一对应；滚轮永远不改值。
+    由于 ignore() 后事件仍会冒泡到父 QScrollArea，滚轮仍能滚动外层表单。
+    """
+
+    def _setup_miuix_spin(self) -> None:
         self.setButtonSymbols(QAbstractSpinBox.NoButtons)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
         self._hover = 0  # -1 up, 1 down
         self.setStyleSheet(_SPIN_QSS)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        if not self.hasFocus():
-            event.ignore()
-            return
-        super().wheelEvent(event)
+        event.ignore()
 
     def _zone(self, pos) -> int:
         if pos.x() < self.width() - 22:
@@ -637,3 +639,19 @@ class MiuixSpinBox(QSpinBox):
         self._hover = 0
         self.update()
         super().leaveEvent(event)
+
+
+class MiuixSpinBox(_MiuixSpinMixin, QSpinBox):
+    """去掉系统上下小按钮，右侧自绘两条 chevron；点击可加减。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._setup_miuix_spin()
+
+
+class MiuixDoubleSpinBox(_MiuixSpinMixin, QDoubleSpinBox):
+    """QDoubleSpinBox 的 Miuix 版本：与 MiuixSpinBox 完全相同的箭头/热区/滚轮策略。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._setup_miuix_spin()

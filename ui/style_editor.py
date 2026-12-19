@@ -4,16 +4,15 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from core import colors
 from . import dialogs
 from .color_picker import ColorPickerDialog, _checkerboard, configure_spin
 from .fonts import ass_font_base
-from .miuix import MiuixCheckBox, MiuixComboBox
+from .miuix import MiuixCheckBox, MiuixComboBox, MiuixDoubleSpinBox, MiuixSpinBox
 from .widgets import button
 
 
@@ -272,7 +271,7 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         if completer is not None:
             completer.setFilterMode(Qt.MatchContains)
             completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self.size_spin = configure_spin(QDoubleSpinBox(), 104)
+        self.size_spin = configure_spin(MiuixDoubleSpinBox(), 104)
         self.size_spin.setRange(1, 500)
         self.size_spin.setDecimals(2)
         fg.addWidget(self.font_combo, 0, 0, 1, 2)
@@ -307,9 +306,9 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         bottom.setSpacing(10)
         margin_box = QGroupBox("边距")
         mg = QGridLayout(margin_box)
-        self.margin_l = configure_spin(QSpinBox(), 78)
-        self.margin_r = configure_spin(QSpinBox(), 78)
-        self.margin_v = configure_spin(QSpinBox(), 78)
+        self.margin_l = configure_spin(MiuixSpinBox(), 78)
+        self.margin_r = configure_spin(MiuixSpinBox(), 78)
+        self.margin_v = configure_spin(MiuixSpinBox(), 78)
         for spin in (self.margin_l, self.margin_r, self.margin_v):
             spin.setRange(0, 9999)
         mg.addWidget(QLabel("左"), 0, 0); mg.addWidget(self.margin_l, 0, 1)
@@ -329,10 +328,10 @@ class StyleEditorDialog(dialogs.MiuixDialog):
         right.setSpacing(8)
         outline_box = QGroupBox("描边")
         og = QGridLayout(outline_box)
-        self.outline_spin = configure_spin(QDoubleSpinBox(), 100)
+        self.outline_spin = configure_spin(MiuixDoubleSpinBox(), 100)
         self.outline_spin.setRange(0, 50)
         self.outline_spin.setDecimals(2)
-        self.shadow_spin = configure_spin(QDoubleSpinBox(), 100)
+        self.shadow_spin = configure_spin(MiuixDoubleSpinBox(), 100)
         self.shadow_spin.setRange(0, 50)
         self.shadow_spin.setDecimals(2)
         self.border_style = MiuixComboBox()
@@ -345,10 +344,10 @@ class StyleEditorDialog(dialogs.MiuixDialog):
 
         misc_box = QGroupBox("杂项")
         mg2 = QGridLayout(misc_box)
-        self.scale_x = configure_spin(QDoubleSpinBox(), 100)
-        self.scale_y = configure_spin(QDoubleSpinBox(), 100)
-        self.angle = configure_spin(QDoubleSpinBox(), 100)
-        self.spacing = configure_spin(QDoubleSpinBox(), 100)
+        self.scale_x = configure_spin(MiuixDoubleSpinBox(), 100)
+        self.scale_y = configure_spin(MiuixDoubleSpinBox(), 100)
+        self.angle = configure_spin(MiuixDoubleSpinBox(), 100)
+        self.spacing = configure_spin(MiuixDoubleSpinBox(), 100)
         for spin in (self.scale_x, self.scale_y):
             spin.setRange(0, 500)
             spin.setDecimals(2)
@@ -469,14 +468,14 @@ class StyleEditorDialog(dialogs.MiuixDialog):
             line_edit.setCursorPosition(0)
 
     @staticmethod
-    def _set_float(spin: QDoubleSpinBox, value, default: float) -> None:
+    def _set_float(spin: MiuixDoubleSpinBox, value, default: float) -> None:
         try:
             spin.setValue(float(str(value)))
         except (TypeError, ValueError):
             spin.setValue(default)
 
     @staticmethod
-    def _set_int(spin: QSpinBox, value, default: int) -> None:
+    def _set_int(spin: MiuixSpinBox, value, default: int) -> None:
         try:
             spin.setValue(int(float(str(value))))
         except (TypeError, ValueError):
