@@ -1346,12 +1346,6 @@ class MainWindow(QWidget):
 
     def _open_edit_menu(self) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background:#FFFFFF; border:1px solid #E2E6EE; border-radius:10px; padding:6px; }"
-            "QMenu::item { padding:6px 20px 6px 14px; border-radius:6px; color:#1E2430; font-size:12.5px; }"
-            "QMenu::item:selected { background:#EEF4FF; color:#2A6BDB; }"
-            "QMenu::separator { height:1px; background:#EAEDF3; margin:4px 8px; }"
-        )
         act_undo = menu.addAction("撤销\tCtrl+Z")
         act_redo = menu.addAction("重做\tCtrl+Y")
         menu.addSeparator()
