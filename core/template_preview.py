@@ -194,13 +194,13 @@ ANIMATION_WIDTH = 960
 ANIMATION_HEIGHT = 540
 ANIMATION_FPS = 30
 ANIMATION_PARTS = 4
-ANIMATION_TAIL_MS = 300
-ANIMATION_MIN_DURATION_MS = 4300
-ANIMATION_K1_LEAD_MS = 1100
+ANIMATION_TAIL_MS = 150
+ANIMATION_MIN_DURATION_MS = 5000
+ANIMATION_ADVANCE_MS = 600
 ANIMATION_EXTEND_MS = 200
 ANIMATION_SEP_MS = 10 ** 9
-ANIMATION_SWEEP_TARGET_MS = 2000
-ANIMATION_OVERLAP_RATIO = 0.40
+ANIMATION_SWEEP_TARGET_MS = 1400
+ANIMATION_SWEEP_BUDGET_MS = 4900
 ANIMATION_TRANSLATION_SPEED = 3
 # 只预览模板参数，不读取用户当前工程的轨道绑定/样式组。
 ANIMATION_PREVIEW_BINDINGS = {
@@ -223,21 +223,44 @@ def _animation_unit_pairs(text: str) -> list[tuple[str, str]]:
     return [(char, "") for char in body]
 
 
-def _animation_unit_k_cs(longest_units: int) -> int:
-    """所有正文单元共用的 \\k 时长（厘秒），让长行匀速扫色也在目标时长附近。"""
+def _animation_unit_k_cs(longest_units: int, total_units: int = 0) -> int:
+    """所有正文单元共用的 k 时长（厘秒），让最长行匀速扫色落在目标时长附近。"""
     target = ANIMATION_SWEEP_TARGET_MS / (10.0 * max(1, int(longest_units)))
-    return max(3, min(60, int(round(target))))
+    k_cs = max(3, min(150, int(round(target))))
+    if total_units > 0:
+        # 4 句扫色的总时长 = total_units * k_cs * 10ms；很短的自定义文本
+        # 也不要把预览拖到 6 秒以外。
+        budget = ANIMATION_SWEEP_BUDGET_MS // (10 * int(total_units))
+        k_cs = min(k_cs, max(3, budget))
+    return k_cs
 
 
-def _animation_units(pairs: list[tuple[str, str]], k_cs: int, actor: str) -> list[dict]:
-    return [{"base": base, "furi": furi, "dur": int(k_cs), "actor": actor}
+def _animation_units(pairs: list[tuple[str, str]], unit_ms: int, actor: str) -> list[dict]:
+    """生成预览源时间轴的 units；dur 与 line.start/end 同为毫秒。"""
+    return [{"base": base, "furi": furi, "dur": int(unit_ms), "actor": actor}
             for base, furi in pairs]
 
 
+def _animation_karaoke_project(project: dict) -> dict:
+    """给 template.karaoke_rows 用的副本：把 ms 的 dur 换成 ASS \\k 的厘秒。
+
+    时间轴项目数据里 dur 与 start/end 同用毫秒；但 template.karaoke_rows
+    会把 units[].dur 原样写进 \\k，因此这里显式换算，避免 10 倍扫色偏差。
+    """
+    out = copy.deepcopy(project)
+    pages = ((out.get("artifacts") or {}).get("align") or {}).get("pages") or []
+    for page in pages:
+        for line in page.get("lines") or []:
+            for unit in line.get("units") or []:
+                unit["dur"] = max(0, int(round(float(unit.get("dur", 0)) / 10.0)))
+    return out
+
+
 def animation_params(style: dict | None, *, show_translation: bool = True,
-                     advance_ms: int = ANIMATION_K1_LEAD_MS) -> dict:
+                     advance_ms: int = ANIMATION_ADVANCE_MS) -> dict:
     """为动态预览生成 1080p 基准的真实模板参数（不污染用户设置）。"""
-    return {
+    style_values = copy.deepcopy(style or {})
+    params = {
         "play_res": list(PREVIEW_PLAY_RES),
         "advance": int(advance_ms),
         "extend": ANIMATION_EXTEND_MS,
@@ -250,19 +273,28 @@ def animation_params(style: dict | None, *, show_translation: bool = True,
             "auto": bool(show_translation),
             "speed": ANIMATION_TRANSLATION_SPEED,
         },
-        "template_style": copy.deepcopy(style or {}),
+        "template_style": style_values,
     }
+    # _merge 的 furigana_offset 是独立于 template_style 的顶层覆盖项；必须把
+    # 当前编辑值同步过来，否则未保存的设置会把预览注音高度拉回旧值。
+    if "furigana_offset" in style_values:
+        params["furigana_offset"] = style_values["furigana_offset"]
+    return params
 
 
 def build_animation_timeline(style: dict | None = None, *,
                              show_translation: bool = True,
                              multi_singer: bool = True,
                              preview_texts: dict | None = None) -> dict:
-    """构造 K1→K2 交错落词的纯合成时间轴（不启动 aegisub-cli/ffmpeg）。
+    """构造 K1→K2→K1→K2 四句连续歌词的双层交错时间轴（纯函数）。
 
-    时间轴使用与成片相同的 timing.interleave：advance 把 K1 的 1.1s
-    入场预卷放在 0ms，K2 事件在 K1 开始扫色时（1.1s）已淡入等待，其逐字
-    \\k 则延后到 K1 扫到约 60% 时才开始，形成真实的交错与未唱 base 等待。
+    4 句源歌词首尾相接、互不重叠；入场提前量完全交给 timing.interleave
+    的 advance 生成：K1 扫色时 K2 已在下方淡入等待；K1 扫完后 K2 开始
+    扫色，同时 K1 同层事件在上句结束点刷新为下一句 K1；K2 扫完后新 K1
+    开唱，K2 同层事件刷新为下一句 K2。默认文本每句约 1.05–1.4 秒。
+
+    返回的 project 中 units[].dur 与 line.start/end 同为毫秒；真正交给
+    template.karaoke_rows 时使用 render_project（已换算为 ASS \\k 厘秒）。
     """
     texts = normalize_preview_texts(preview_texts)
     actor = "星乃;月音" if multi_singer else "星乃"
@@ -271,32 +303,37 @@ def build_animation_timeline(style: dict | None = None, *,
     line2_text = texts["line2_main"] or " "
     trans1 = texts["line1_translation"]
     trans2 = texts["line2_translation"]
-    pairs1 = _animation_unit_pairs(line1_text)
-    pairs2 = _animation_unit_pairs(line2_text)
-    k_cs = _animation_unit_k_cs(max(len(pairs1), len(pairs2), 1))
+    pair_sets = [_animation_unit_pairs(t) for t in (
+        line1_text, line2_text, line1_text, line2_text)]
+    source_texts = [line1_text, line2_text, line1_text, line2_text]
+    source_trans = [trans1, trans2, trans1, trans2]
+    k_cs = _animation_unit_k_cs(
+        max(len(p) for p in pair_sets),
+        sum(len(p) for p in pair_sets))
     unit_ms = k_cs * 10
-    sweep1_ms = len(pairs1) * unit_ms
-    sweep2_ms = len(pairs2) * unit_ms
-    overlap_ms = max(10, int(round(sweep1_ms * ANIMATION_OVERLAP_RATIO)))
-    k1_start = ANIMATION_K1_LEAD_MS
-    k2_start = k1_start + sweep1_ms - overlap_ms
-    units1 = _animation_units(pairs1, k_cs, actor)
-    units2 = _animation_units(pairs2, k_cs, actor)
+    # 源歌词的 4 句按时间首尾相接（无扫色重叠）。第一句 start=advance，
+    # 这样 timing.interleave 会自动把第一句事件移到 0ms 作为入场预卷。
+    starts: list[int] = []
+    ends: list[int] = []
+    cursor = ANIMATION_ADVANCE_MS
+    for pairs in pair_sets:
+        starts.append(cursor)
+        cursor += len(pairs) * unit_ms
+        ends.append(cursor)
     lines = [
-        {"text": line1_text, "plain": line1_text, "start": k1_start,
-         "end": k1_start + sweep1_ms, "actor": actor,
-         "translation_actors": [actor] * len(trans1), "units": units1},
-        {"text": line2_text, "plain": line2_text, "start": k2_start,
-         "end": k2_start + sweep2_ms, "actor": actor,
-         "translation_actors": [actor] * len(trans2), "units": units2},
+        {"text": source_texts[i], "plain": source_texts[i],
+         "start": starts[i], "end": ends[i], "actor": actor,
+         "translation_actors": [actor] * len(source_trans[i]),
+         "units": _animation_units(pair_sets[i], unit_ms, actor)}
+        for i in range(4)
     ]
     project = {
         "id": "tpl_style_preview",
         "meta": {"title": "模板参数动态预览", "artist": "示例"},
         "lyrics": {"pages": [{
             "name": "主词",
-            "original": line1_text + "\n" + line2_text,
-            "translation": ((trans1 + "\n" + trans2) if show_translation else ""),
+            "original": "\n".join(source_texts),
+            "translation": ("\n".join(source_trans) if show_translation else ""),
         }]},
         "artifacts": {"align": {"pages": [{"name": "主词", "lines": lines}]}},
         "singers": [
@@ -306,13 +343,15 @@ def build_animation_timeline(style: dict | None = None, *,
         "theme": {},
         "page_style_groups": {},
     }
-    artifact = project["artifacts"]["align"]
-    trans_map = {(0, 0): (trans1 if show_translation else ""),
-                 (0, 1): (trans2 if show_translation else "")}
+    # karaoke_rows 把 dur 原样写进 \k，需先把公开的 ms 换算为厘秒。
+    render_project = _animation_karaoke_project(project)
+    artifact = render_project["artifacts"]["align"]
+    trans_map = {(0, i): (source_trans[i] if show_translation else "")
+                 for i in range(4)}
     rows = template.karaoke_rows(artifact, trans_map)
     converted, _intros = timing.interleave(
-        rows, ["K1", "K2"], advance=k1_start, extend=ANIMATION_EXTEND_MS,
-        sep=ANIMATION_SEP_MS, countdown=False)
+        rows, ["K1", "K2"], advance=ANIMATION_ADVANCE_MS,
+        extend=ANIMATION_EXTEND_MS, sep=ANIMATION_SEP_MS, countdown=False)
     for row in converted:
         row["trans_style"] = ("K1翻译" if row.get("style") == "K1" else "K2翻译")
     main_events = [
@@ -324,34 +363,40 @@ def build_animation_timeline(style: dict | None = None, *,
     ]
     trans_events = (template._translation_source_from_rows(
         converted, ANIMATION_TRANSLATION_SPEED) if show_translation else [])
-    phases = {
-        "K1": {"style": "K1", "event_start": int(converted[0]["start"]),
-               "sweep_start": k1_start, "sweep_end": k1_start + sweep1_ms,
-               "event_end": int(converted[0]["end"])},
-        "K2": {"style": "K2", "event_start": int(converted[1]["start"]),
-               "sweep_start": k2_start, "sweep_end": k2_start + sweep2_ms,
-               "event_end": int(converted[1]["end"])},
-    }
+    phases = [
+        {"index": i, "style": str(converted[i]["style"]),
+         "text": source_texts[i],
+         "line_start": starts[i], "line_end": ends[i],
+         "event_start": int(converted[i]["start"]),
+         "event_end": int(converted[i]["end"]),
+         "sweep_start": starts[i], "sweep_end": ends[i]}
+        for i in range(4)
+    ]
     # 翻译模板的逐字事件会比源行多走一段（每字 30ms），预留该尾巴。
     timeline_end = int(converted[-1]["end"])
     if show_translation:
-        timeline_end = max(timeline_end,
-                           int(converted[0]["end"]) + len(trans1) * ANIMATION_TRANSLATION_SPEED * 10,
-                           int(converted[1]["end"]) + len(trans2) * ANIMATION_TRANSLATION_SPEED * 10)
+        timeline_end = max(
+            [timeline_end]
+            + [int(row["end"]) + len(source_trans[i])
+               * ANIMATION_TRANSLATION_SPEED * 10
+               for i, row in enumerate(converted) if source_trans[i]])
     duration_ms = max(ANIMATION_MIN_DURATION_MS, timeline_end + ANIMATION_TAIL_MS)
     frames = max(2, int(math.ceil(duration_ms * ANIMATION_FPS / 1000.0 - 1e-9)))
     duration_ms = int(round(frames * 1000.0 / ANIMATION_FPS))
     return {
         "project": project,
+        "render_project": render_project,
+        "lines": lines,
         "params": animation_params(
-            style, show_translation=show_translation, advance_ms=k1_start),
+            style, show_translation=show_translation,
+            advance_ms=ANIMATION_ADVANCE_MS),
         "events": main_events + trans_events,
         "main_events": main_events,
         "translation_events": trans_events,
         "phases": phases,
         "k_cs": k_cs,
         "unit_ms": unit_ms,
-        "overlap_ms": overlap_ms,
+        "advance_ms": ANIMATION_ADVANCE_MS,
         "duration_ms": duration_ms,
         "frames": frames,
         "fps": ANIMATION_FPS,
@@ -397,7 +442,7 @@ def render_animation(workdir, style: dict | None = None, *,
     projects.PROJECTS = td / "preview_projects"
     try:
         template.apply_project(
-            built["project"], td, built["params"],
+            built["render_project"], td, built["params"],
             cancelled=is_cancelled, bindings=ANIMATION_PREVIEW_BINDINGS)
     finally:
         projects.PROJECTS = old_projects
@@ -442,7 +487,7 @@ def render_animation(workdir, style: dict | None = None, *,
     return {
         **{key: built[key] for key in (
             "duration_ms", "frames", "fps", "width", "height", "k_cs",
-            "phases", "unit_ms", "overlap_ms")},
+            "unit_ms", "advance_ms", "phases")},
         "video": str(video_path),
         "warnings": warnings,
     }

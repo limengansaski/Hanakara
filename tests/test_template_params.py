@@ -434,88 +434,141 @@ class TemplatePreviewTextTests(unittest.TestCase):
 class TemplateAnimationTimelineTests(unittest.TestCase):
     @staticmethod
     def _unit_tags(text: str) -> list[tuple[int, str]]:
-        # 只统计后面真正跟着歌词文本的 k；开头的预卷、结尾的 200ms 尾巴不算单元。
+        # 只统计后面真正跟着歌词文本的 \k；开头的预卷、结尾的 200ms 尾巴不算单元。
         return [(int(k), body) for k, body in
                 re.findall(r"\{\\k(\d+)\}([^{}]*)", text or "") if body]
 
-    def test_k1_k2_stagger_and_loop_duration(self):
+    @staticmethod
+    def _lines(built: dict) -> list[dict]:
+        return built["project"]["artifacts"]["align"]["pages"][0]["lines"]
+
+    def test_four_source_lines_are_contiguous_and_units_use_ms(self):
         built = template_preview.build_animation_timeline(tp.default_params())
-        phases = built["phases"]
-        self.assertEqual([e.style for e in built["main_events"]], ["K1", "K2"])
-        self.assertEqual(phases["K1"]["event_start"], 0)
-        self.assertGreater(phases["K1"]["sweep_start"], 0)
-        self.assertEqual(phases["K2"]["event_start"], phases["K1"]["sweep_start"])
-        # K2 已经在下方淡入等待时，K1 远未扫完；K2 的逐字扫色还要更晚才开始。
-        self.assertLess(phases["K2"]["event_start"], phases["K1"]["sweep_end"])
-        self.assertLess(phases["K2"]["sweep_start"], phases["K1"]["sweep_end"])
-        self.assertLess(phases["K2"]["event_start"], phases["K2"]["sweep_start"])
-        self.assertEqual(built["overlap_ms"],
-                         phases["K1"]["sweep_end"] - phases["K2"]["sweep_start"])
-        self.assertTrue(4000 <= built["duration_ms"] <= 6000)
+        lines = self._lines(built)
+        self.assertEqual(len(lines), 4)
+        self.assertEqual([line["text"] for line in lines],
+                         ["星の空", "君を呼ぶ", "星の空", "君を呼ぶ"])
+        self.assertEqual([line["start"] for line in lines], [600, 1650, 3050, 4100])
+        for i, line in enumerate(lines):
+            self.assertEqual(sum(u["dur"] for u in line["units"]),
+                             line["end"] - line["start"])
+            self.assertEqual(len(line["units"]), 3 if i % 2 == 0 else 4)
+        for i in range(3):
+            self.assertGreaterEqual(lines[i + 1]["start"], lines[i]["end"])
+            self.assertEqual(lines[i + 1]["start"], lines[i]["end"])
+        # 4 句都首尾相接，不再有人为 40% 起唱重叠。
+        self.assertEqual(built["advance_ms"], 600)
+        self.assertTrue(5000 <= built["duration_ms"] <= 6000)
         self.assertEqual(built["fps"], 30)
         self.assertEqual((built["width"], built["height"]), (960, 540))
-        self.assertEqual(built["params"]["advance"], phases["K1"]["sweep_start"])
         self.assertTrue(built["params"]["sweep"])
 
-    def test_uniform_karaoke_tags_cover_main_units_and_furigana(self):
+    def test_interleave_preloads_next_line_without_sweep_overlap(self):
         built = template_preview.build_animation_timeline(tp.default_params())
-        k1, k2 = built["main_events"]
-        k1_tags = self._unit_tags(k1.text)
-        k2_tags = self._unit_tags(k2.text)
-        self.assertEqual([k for k, _ in k1_tags], [built["k_cs"]] * 3)
-        self.assertEqual([k for k, _ in k2_tags], [built["k_cs"]] * 4)
-        self.assertEqual([body for _, body in k1_tags],
-                         ["星|ほし", "の", "空|そら"])
-        self.assertEqual([body for _, body in k2_tags],
-                         ["君|きみ", "を", "呼|よ", "ぶ"])
-        # 单元时长之和恰好覆盖该行的逐字扫色窗口。
-        self.assertEqual(sum(k * 10 for k, _ in k1_tags),
-                         built["phases"]["K1"]["sweep_end"]
-                         - built["phases"]["K1"]["sweep_start"])
-        self.assertEqual(sum(k * 10 for k, _ in k2_tags),
-                         built["phases"]["K2"]["sweep_end"]
-                         - built["phases"]["K2"]["sweep_start"])
-        # 预卷/尾巴的 \k 不能误当成单元：K1 1100ms、K2 900ms 的等待使用空标签。
-        self.assertTrue(k1.text.startswith(r"{\k110}{\-星乃;月音}"))
-        self.assertTrue(k2.text.startswith(r"{\k90}{\-星乃;月音}"))
+        main = built["main_events"]
+        phases = built["phases"]
+        self.assertEqual([e.style for e in main], ["K1", "K2", "K1", "K2"])
+        # 四句逐字扫色窗口严格首尾相接，无任何 40% 重叠。
+        for i in range(1, 4):
+            self.assertEqual(phases[i]["sweep_start"], phases[i - 1]["sweep_end"])
+        # K2 第 1 句在 K1 第 1 句扫色时已作为未唱 base 提前淡入等待。
+        self.assertEqual(main[1].start, phases[0]["sweep_start"])
+        self.assertLess(main[1].start, phases[0]["sweep_end"])
+        # K1 第 1 句事件结束的同一刻，第 3 句 K1 刷新出现；此时 K2 正在扫色。
+        self.assertEqual(main[2].start, main[0].end)
+        self.assertGreater(main[2].start, phases[0]["sweep_end"])
+        self.assertLess(main[2].start, phases[1]["sweep_end"])
+        self.assertLess(main[2].start, main[1].end)
+        # K2 第 1 句结束后，第 4 句 K2 在新 K1 扫色期间提前出现。
+        self.assertEqual(main[3].start, main[1].end)
+        self.assertGreater(main[3].start, phases[1]["sweep_end"])
+        self.assertLess(main[3].start, phases[2]["sweep_end"])
+        self.assertLess(main[3].start, main[2].end)
+        self.assertEqual(main[0].start, 0)
+        self.assertEqual(phases[0]["sweep_start"], built["advance_ms"])
+
+    def test_uniform_karaoke_tags_cover_each_line_and_furigana(self):
+        built = template_preview.build_animation_timeline(tp.default_params())
+        main = built["main_events"]
+        expected = [
+            ["星|ほし", "の", "空|そら"],
+            ["君|きみ", "を", "呼|よ", "ぶ"],
+            ["星|ほし", "の", "空|そら"],
+            ["君|きみ", "を", "呼|よ", "ぶ"],
+        ]
+        for event, bodies, phase in zip(main, expected, built["phases"]):
+            tags = self._unit_tags(event.text)
+            self.assertEqual([k for k, _ in tags], [built["k_cs"]] * len(bodies))
+            self.assertEqual([body for _, body in tags], bodies)
+            # 每个字的实际 \k 时长（k_cs 为厘秒）之和严格等于该行扫色窗口。
+            self.assertEqual(sum(k * 10 for k, _ in tags),
+                             phase["sweep_end"] - phase["sweep_start"])
+            lead_cs = int(re.match(r"\{\\k(\d+)\}", event.text).group(1))
+            self.assertEqual(event.start + lead_cs * 10, phase["sweep_start"])
+        self.assertEqual(built["k_cs"], 35)
+        # 公开 units[].dur 是毫秒；送入 karaoke_rows 的副本换回厘秒。
+        for line, kline in zip(self._lines(built),
+                               built["render_project"]["artifacts"]["align"]
+                                   ["pages"][0]["lines"]):
+            self.assertEqual([u["dur"] for u in kline["units"]],
+                             [u["dur"] // 10 for u in line["units"]])
 
     def test_translation_rows_sync_with_main_and_keep_multi_singer_tags(self):
         built = template_preview.build_animation_timeline(tp.default_params())
         main = built["main_events"]
         trans = built["translation_events"]
-        self.assertEqual([e.style for e in trans], ["K1翻译", "K2翻译"])
+        self.assertEqual([e.style for e in trans],
+                         ["K1翻译", "K2翻译", "K1翻译", "K2翻译"])
         for main_ev, trans_ev in zip(main, trans):
             self.assertEqual((trans_ev.start, trans_ev.end),
                              (main_ev.start, main_ev.end))
             self.assertIn("星乃;月音", trans_ev.text)
         for main_ev in main:
             self.assertIn("星乃;月音", main_ev.text)
-        self.assertEqual(len(re.findall(r"\{\\k3\}", trans[0].text)),
-                         len(template_preview.DEFAULT_PREVIEW_TEXTS["line1_translation"]))
-        self.assertEqual(len(re.findall(r"\{\\k3\}", trans[1].text)),
-                         len(template_preview.DEFAULT_PREVIEW_TEXTS["line2_translation"]))
+        counts = [len(re.findall(r"\{\\k3\}", ev.text)) for ev in trans]
+        self.assertEqual(counts,
+                         [len(template_preview.DEFAULT_PREVIEW_TEXTS[k])
+                          for k in ("line1_translation", "line2_translation",
+                                    "line1_translation", "line2_translation")])
 
     def test_translation_and_multi_singer_toggles(self):
         built = template_preview.build_animation_timeline(
             tp.default_params(), show_translation=False, multi_singer=False)
         self.assertEqual(built["translation_events"], [])
+        self.assertEqual([e.style for e in built["main_events"]],
+                         ["K1", "K2", "K1", "K2"])
         self.assertIn(r"{\-星乃}", built["main_events"][0].text)
         self.assertNotIn("月音", built["main_events"][0].text)
         self.assertFalse(any(e.style.endswith("翻译") for e in built["events"]))
-        self.assertGreaterEqual(built["duration_ms"], 4000)
+        self.assertTrue(5000 <= built["duration_ms"] <= 6000)
+
+    def test_animation_params_sync_current_style_and_furigana(self):
+        style = tp.default_params()
+        style["furigana_offset"] = -20
+        style["fade_in_ms"] = 310
+        params = template_preview.animation_params(style)
+        self.assertEqual(params["furigana_offset"], -20)
+        self.assertEqual(params["template_style"]["furigana_offset"], -20)
+        self.assertEqual(params["template_style"]["fade_in_ms"], 310)
+        self.assertEqual(params["play_res"], [1920, 1080])
 
     def test_custom_texts_are_split_into_equal_karaoke_units(self):
         texts = {"line1_main": "テスト", "line1_translation": "测试",
                  "line2_main": "あいうえお", "line2_translation": "甲乙"}
         built = template_preview.build_animation_timeline(
             tp.default_params(), preview_texts=texts)
-        tags1 = self._unit_tags(built["main_events"][0].text)
-        tags2 = self._unit_tags(built["main_events"][1].text)
-        self.assertEqual(len(tags1), 3)
-        self.assertEqual(len(tags2), 5)
-        self.assertEqual({k for k, _ in tags1 + tags2}, {built["k_cs"]})
-        self.assertEqual([body for _, body in tags2], list("あいうえお"))
-        self.assertEqual(sum(k * 10 for k, _ in tags2), 2000)
+        tags = [self._unit_tags(ev.text) for ev in built["main_events"]]
+        self.assertEqual([len(t) for t in tags], [3, 5, 3, 5])
+        self.assertEqual({k for t in tags for k, _ in t}, {built["k_cs"]})
+        self.assertEqual([body for _, body in tags[1]], list("あいうえお"))
+        self.assertEqual([body for _, body in tags[3]], list("あいうえお"))
+        for line in self._lines(built):
+            self.assertEqual(sum(u["dur"] for u in line["units"]),
+                             line["end"] - line["start"])
+        short = template_preview.build_animation_timeline(
+            tp.default_params(),
+            preview_texts={"line1_main": "あ", "line2_main": "い"})
+        self.assertTrue(5000 <= short["duration_ms"] <= 6000)
 
     def test_animation_filter_renders_1080p_ass_at_960x540_30fps(self):
         vf = template_preview._animation_filter(
@@ -527,6 +580,9 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         self.assertIn("scale=960:540", vf)
 
 
+
+
+
 @unittest.skipUnless(template.toolchain_info().get("ok") and shutil.which("ffmpeg"),
                      "需要 aegisub-cli/automation 与 ffmpeg 才能跑动态预览")
 class TemplateAnimationRenderTests(unittest.TestCase):
@@ -535,7 +591,7 @@ class TemplateAnimationRenderTests(unittest.TestCase):
         style.update({"fade_in_ms": 310, "fade_out_ms": 420,
                       "sweep_ms": 460, "hold_ms": 280,
                       "main_shadow_bord": 20.0, "main_base_bord": 7.0,
-                      "main_shadow_blur": 9.0})
+                      "main_shadow_blur": 9.0, "furigana_offset": -20})
         with tempfile.TemporaryDirectory() as tmp:
             result = template_preview.render_animation(
                 Path(tmp), style, encoder="cpu", show_translation=True,
@@ -546,18 +602,34 @@ class TemplateAnimationRenderTests(unittest.TestCase):
             self.assertEqual((result["width"], result["height"], result["fps"]),
                              (960, 540, 30))
             self.assertEqual(result["frames"], result["duration_ms"] * 30 // 1000)
-            self.assertTrue(4000 <= result["duration_ms"] <= 6000)
+            self.assertTrue(5000 <= result["duration_ms"] <= 6000)
             merged = assfile.load(Path(tmp) / "merged.ass")
             source = "\n".join(e.text for e in merged.events if e.comment)
             self.assertIn(r"\fad(310,420)", source)
             self.assertIn("sweep_char(line, $center, 460, 280)", source)
             self.assertIn(r"\bord20", source)
             self.assertIn(r"\bord7", source)
+            self.assertIn('remember("furigana_offset", -20)', source)
             main = assfile.load(Path(tmp) / "main.ass")
             in_use = [e for e in main.events if not e.comment]
             self.assertTrue(in_use)
             self.assertTrue(any(e.style == "K1" for e in in_use))
             self.assertTrue(any(e.style == "K2" for e in in_use))
+            # 实际 apply_project 的 4 条源行就是预览时间轴的 K1→K2→K1→K2，
+            # 说明渲染走的样式绑定、advance 与单位换算和测试用的纯时间轴一致。
+            built = template_preview.build_animation_timeline(
+                style, show_translation=True, multi_singer=True)
+            merged_main = [e for e in merged.events
+                           if not e.comment and e.style in ("K1", "K2")]
+            self.assertEqual(
+                [(e.style, e.start, e.end, e.text) for e in merged_main],
+                [(e.style, e.start, e.end, e.text)
+                 for e in built["main_events"]],
+            )
+            trans_styles = ("K1翻译", "K2翻译")
+            self.assertEqual(
+                len([e for e in merged.events
+                     if not e.comment and e.style in trans_styles]), 4)
             self.assertFalse(any(not e.comment and e.effect.lower().startswith("template")
                                  for e in main.events))
             ffprobe = shutil.which("ffprobe")
