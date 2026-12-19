@@ -617,6 +617,18 @@ class MainWindow(QWidget):
             self._note(f"视频复制到项目文件夹失败：{exc}")
         finally:
             QApplication.restoreOverrideCursor()
+        if (p.get("source") or {}).get("kind") != "local":
+            try:
+                aspect_res = projects.ensure_project_video_aspect(p)
+                if aspect_res and aspect_res.get("status") == "adapted":
+                    projects.save(p)
+                elif aspect_res and aspect_res.get("status") == "failed":
+                    self._note("视频画布适配失败，已回退原视频："
+                               + str(aspect_res.get("error") or ""))
+            except Exception as exc:  # noqa: BLE001
+                self._note(f"视频画布检测失败：{exc}")
+        if ((p.get("source") or {}).get("aspect") or {}).get("status") == "adapted":
+            self._note("视频画布已适配 16:9 黑边")
         self.project = p
         # 单演唱者工程：打开时把默认演唱者落实到行/音；多人行则清空行级。
         if singers.ensure_project_actors(p):

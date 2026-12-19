@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (
     QProgressBar, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from core import downloader, oneimage, projects, settings, singers, template
-from . import theme
+from core import aspect, downloader, oneimage, projects, settings, singers, template
+from . import dialogs, theme
 from .oneimage import OneImageJob, compose_still, write_cover
 from .theme import C
 from .widgets import Segmented, button
@@ -238,9 +238,10 @@ class NewProjectDialog(QDialog):
 
     def _busy(self, busy: bool) -> None:
         for w in (self.title_edit, self.artist_edit, self.album_edit,
-                  self.seg, self.stack,
-                  self.btn_create, self.btn_cancel):
+                  self.seg, self.stack, self.btn_create):
             w.setEnabled(not busy)
+        # 取消按钮在处理期间保持可用：复制/16:9 画布适配/下载都可中途取消。
+        self.btn_cancel.setEnabled(True)
         self.progress.setVisible(busy)
 
     def _apply_singer_match(self, project: dict, *extra: str) -> None:
@@ -453,21 +454,49 @@ class NewProjectDialog(QDialog):
             self.status.setText(f"正在复制视频到项目文件夹… {value}%")
             QApplication.processEvents()
 
+    def _aspect_progress(self, fraction: float) -> None:
+        value = int(max(0.0, min(1.0, float(fraction))) * 100)
+        self.progress.setValue(value)
+        self.status.setText("正在适配 16:9 视频画布（非 16:9 会居中补黑边）… "
+                            f"{value}%")
+        QApplication.processEvents()
+
+    def _aspect_log(self, text: str) -> None:
+        self.status.setText(str(text))
+        QApplication.processEvents()
+
     def _copy_local(self, project: dict, path: str) -> str | None:
         self._busy(True)
         self.progress.setValue(0)
         self.status.setText("正在复制视频到项目文件夹…")
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        res = None
         try:
             name = projects.copy_media(project, path, self._copy_progress)
+            self.status.setText("正在检测视频画布…")
+            QApplication.processEvents()
+            res = projects.ensure_project_video_aspect(
+                project, progress=self._aspect_progress,
+                cancelled=lambda: self._closing, log=self._aspect_log)
+        except aspect.AspectCancelled:
+            self._busy(False)
+            self.status.setText("已取消 16:9 视频画布适配")
+            return None
         except OSError as exc:  # 磁盘满、权限不足等
             self._busy(False)
             self.status.setText(f"复制视频失败：{exc}")
             return None
         finally:
             QApplication.restoreOverrideCursor()
+        if res and res.get("status") == "failed":
+            dialogs.show_warning(
+                self, "16:9 视频画布适配失败",
+                f"{res.get('error') or '未知错误'}\n\n已保留原视频继续创建项目。")
+            self.status.setText("16:9 画布适配失败，已回退原视频")
+        elif res and res.get("status") == "adapted":
+            name = Path(res["path"]).name
+            self.status.setText(f"已适配 16:9 画布：{name}")
         self.progress.setValue(100)
-        self.status.setText(f"已复制到项目文件夹：{name}")
         return name
 
     def _download_ok(self, res: dict) -> None:
@@ -483,10 +512,22 @@ class NewProjectDialog(QDialog):
             "video": Path(res["video"]).name,
             "cover": cover.name if cover else None,
         })
+        if isinstance(res.get("aspect"), dict):
+            p["source"]["aspect"] = res["aspect"]
+        if res.get("original_video"):
+            p["source"].setdefault("original_video", Path(res["original_video"]).name)
         if cover:
             p["cover"] = cover.name
         projects.save(p)
-        self.status.setText("完成")
+        aspect_state = (res.get("aspect") or {}).get("status")
+        if aspect_state == "failed":
+            dialogs.show_warning(
+                self, "16:9 视频画布适配失败",
+                f"{(res.get('aspect') or {}).get('error') or '未知错误'}\n\n"
+                "已保留原视频继续创建项目。")
+            self.status.setText("16:9 画布适配失败，已回退原视频")
+        else:
+            self.status.setText("完成")
         self._busy(False)
         self.accept()
 

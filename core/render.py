@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import assfile, audio, projects, separate, settings, storage
+from . import aspect, assfile, audio, projects, separate, settings, storage
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -283,7 +283,9 @@ def _probe(media: Path) -> dict:
         raise RenderError("PATH 里找不到 ffprobe，无法读取视频信息")
     cmd = [ffprobe, "-v", "error",
            "-show_entries", ("stream=codec_type,codec_name,width,height,"
-                             "r_frame_rate,sample_rate,channels,bit_rate:"
+                             "r_frame_rate,sample_rate,channels,bit_rate,"
+                             "sample_aspect_ratio,display_aspect_ratio:"
+                             "stream_tags=rotate:stream_side_data=rotation:"
                              "format=duration"),
            "-of", "json", str(media)]
     try:
@@ -302,9 +304,25 @@ def _probe(media: Path) -> dict:
         num, _, den = str(video.get("r_frame_rate") or "0/1").partition("/")
         den_f = float(den or 0)
         fps = float(num or 0) / den_f if den_f else 0.0
+        width = int(video.get("width") or 0)
+        height = int(video.get("height") or 0)
+        display_w, display_h = width, height
+        canvas_w, canvas_h = width, height
+        rotation = aspect.rotation_from_stream(video)
+        try:
+            plan = aspect.plan_canvas(
+                width, height, sar=video.get("sample_aspect_ratio"),
+                dar=video.get("display_aspect_ratio"), rotation=rotation)
+            display_w, display_h = int(round(plan.display_w)), int(round(plan.display_h))
+            canvas_w, canvas_h = plan.target_w, plan.target_h
+            rotation = plan.rotation
+        except (TypeError, ValueError):
+            pass
         return {"duration_s": duration, "fps": fps,
-                "width": int(video.get("width") or 0),
-                "height": int(video.get("height") or 0),
+                "width": width, "height": height,
+                "display_width": display_w, "display_height": display_h,
+                "canvas_width": canvas_w, "canvas_height": canvas_h,
+                "rotation": rotation,
                 "audio": {"codec": str(audio_s.get("codec_name") or ""),
                           "sample_rate": int(audio_s.get("sample_rate") or 0),
                           "channels": int(audio_s.get("channels") or 0),

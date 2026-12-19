@@ -1343,7 +1343,8 @@ def _target_play_res(project: dict, params: dict, log) -> tuple[int, int]:
     try:
         from . import render
         info = render.media_info(project)
-        w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+        w = int(info.get("display_width") or info.get("width") or 0)
+        h = int(info.get("display_height") or info.get("height") or 0)
         if w > 0 and h > 0:
             if (w, h) != fallback:
                 log(f"PlayRes 对齐视频：{fallback[0]}×{fallback[1]} → {w}×{h}")

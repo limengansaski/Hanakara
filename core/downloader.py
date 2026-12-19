@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
-from . import storage
+from . import aspect, storage
 
 VIDEO_FORMAT = "bv[height<=1080]+ba/b[height<=1080]"
 NVENC = "-c:v h264_nvenc -preset p4 -pix_fmt yuv420p -c:a aac"
@@ -191,6 +191,27 @@ class DownloadJob(QThread):
                 self.failed.emit(f"没有拿到完整视频文件，yt-dlp 退出码 {code}")
                 return
 
+            self.progressed.emit(96, "检测 16:9 视频画布")
+            original_video = video
+            aspect_info = None
+            try:
+                aspect_result = aspect.ensure_16x9(
+                    video,
+                    progress=lambda frac: self.progressed.emit(
+                        96 + int(round(max(0.0, min(1.0, float(frac))) * 4)),
+                        "适配 16:9 视频画布"),
+                    cancelled=lambda: self._cancel,
+                    log=self.logged.emit,
+                )
+                video = Path(aspect_result["path"])
+                aspect_info = {"status": aspect_result["status"],
+                               "plan": aspect_result.get("plan")}
+            except aspect.AspectCancelled:
+                self.failed.emit("已取消")
+                return
+            except aspect.AspectError as exc:
+                self.logged.emit(f"16:9 视频画布适配失败，回退原视频：{exc}")
+                aspect_info = {"status": "failed", "error": str(exc)}
             cover = self._pick_thumb()
             self.progressed.emit(100, "完成")
             self.succeeded.emit({
@@ -198,6 +219,9 @@ class DownloadJob(QThread):
                 "thumb": str(cover) if cover else None,
                 "size": video.stat().st_size,
                 "returncode": code,
+                "aspect": aspect_info,
+                "original_video": (str(original_video)
+                                   if video != original_video else ""),
             })
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))

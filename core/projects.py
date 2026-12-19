@@ -9,7 +9,7 @@ import json
 import time
 from pathlib import Path
 
-from . import storage
+from . import aspect, storage
 from .pipeline import ensure_stages, new_project
 
 PROJECTS = storage.DATA / "projects"
@@ -137,12 +137,53 @@ def copy_media(project: dict, src_path, progress=None) -> str:
     return dest.name
 
 
+def ensure_project_video_aspect(project: dict, progress=None, cancelled=None,
+                                   log=None) -> dict | None:
+    """把 project.source.video 指向的视频适配成 16:9 画布；成功后就地更新 source。
+
+    已经是 16:9（且方形像素）时直接返回 unchanged，不重编码。
+    失败时写入 source['aspect'] 的 failed 状态并返回结果，原视频继续可用。
+    """
+    source = project.setdefault("source", {})
+    name = str(source.get("video") or "")
+    if not name:
+        return None
+    d = project_dir(project)
+    media = Path(name)
+    media = media if media.is_absolute() else d / media
+    if not media.is_file():
+        return None
+    try:
+        result = aspect.ensure_16x9(media, progress=progress,
+                                    cancelled=cancelled, log=log)
+    except aspect.AspectCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        source["aspect"] = {"status": "failed", "error": str(exc)}
+        if log is not None:
+            log(f"16:9 画布适配失败，已回退原视频：{exc}")
+        return {"status": "failed", "error": str(exc), "path": str(media)}
+    prior = source.get("aspect") if isinstance(source.get("aspect"), dict) else {}
+    if not (result["status"] == "unchanged" and prior.get("status") == "adapted"):
+        source["aspect"] = {"status": result["status"], "plan": result["plan"]}
+    if result["status"] == "adapted":
+        new_path = Path(result["path"])
+        source.setdefault("original_video", media.name)
+        try:
+            source["video"] = new_path.relative_to(d).as_posix()
+        except ValueError:
+            source["video"] = str(new_path)
+        source["aspect"]["file"] = new_path.name
+    return result
+
+
 def ensure_local_media(project: dict, progress=None) -> bool:
-    """打开只记了外部路径的旧项目时补一次复制；已有项目内副本则跳过。"""
+    """打开只记了外部路径的旧项目时补一次复制；已有项目内副本则走画布适配。"""
     source = project.get("source") or {}
     if source.get("kind") != "local":
         return False
     d = project_dir(project)
+    local_ok = False
     for key in ("video", "audio"):
         value = source.get(key)
         if not value:
@@ -150,11 +191,21 @@ def ensure_local_media(project: dict, progress=None) -> bool:
         p = Path(value)
         p = p if p.is_absolute() else d / p
         if p.is_file() and p.parent == d:
-            return False
+            local_ok = True
+            break
+    if local_ok:
+        try:
+            res = ensure_project_video_aspect(project)
+        except aspect.AspectCancelled:
+            res = None
+        if res and res.get("status") == "adapted":
+            save(project)
+        return False
     src = source.get("path")
     if not src or not Path(src).is_file():
         return False
     copy_media(project, src, progress)
+    ensure_project_video_aspect(project)
     source["status"] = "ready"
     save(project)
     return True
