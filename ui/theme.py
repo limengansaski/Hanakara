@@ -1,11 +1,12 @@
 """Miuix 风格设计系统：色板、字体、QSS。"""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtCore import QEvent, QLibraryInfo, QObject, QRectF, QTranslator, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainterPath, QPalette, QRegion
 from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QMenu
 
 C = {
@@ -67,23 +68,128 @@ def _force_light_color_scheme(app: QApplication) -> None:
             pass
 
 
-def prepare_menu(menu: QMenu) -> None:
-    """给 QMenu 设置透明圆角窗口属性与强制浅色调色板。
+_MNEMONIC_PAREN_RE = re.compile(r"\(\s*&?[A-Za-z]\s*\)\s*$")
 
-    QMenu 的 QSS 圆角只有配合透明窗口才不会在 Windows 上露出黑色四角；
-    同时关闭原生阴影，避免不同系统主题下阴影和圆角叠加产生残影。
+_STANDARD_MENU_ZH = {
+    "undo": "撤销",
+    "redo": "重做",
+    "cut": "剪切",
+    "copy": "复制",
+    "paste": "粘贴",
+    "delete": "删除",
+    "select all": "全选",
+    "copy link location": "复制链接",
+    "insert unicode control character": "插入 Unicode 控制字符",
+    "right to left reading order": "从右到左阅读顺序",
+    "show unicode control characters": "显示 Unicode 控制字符",
+    "step up": "增加",
+    "step down": "减少",
+    "撤消": "撤销",
+    "恢复": "重做",
+}
+
+
+_MENU_ACTION_ICON = {
+    "撤销": "undo",
+    "重做": "redo",
+    "剪切": "cut",
+    "复制": "copy",
+    "粘贴": "paste",
+    "删除": "delete",
+    "全选": "select_all",
+    "查找": "find",
+    "替换": "replace",
+    "删除项目": "delete",
+    "删除此页": "delete",
+    "清除标注": "delete",
+    "重命名": "annotate",
+    "更改歌手": "annotate",
+}
+
+
+def _localize_menu_actions(menu: QMenu) -> None:
+    """规范化 Qt 菜单文本（剥离 (&U) 等助记符、统一中文）并挂载 Miuix 图标。"""
+    from . import icons
+
+    for action in menu.actions():
+        raw = action.text()
+        if raw:
+            main, sep, shortcut = raw.partition("\t")
+            no_paren = _MNEMONIC_PAREN_RE.sub("", main)
+            stripped = no_paren.replace("&", "").strip()
+            clean = stripped.rstrip(".").rstrip("…").strip()
+            zh = _STANDARD_MENU_ZH.get(clean.lower())
+            if zh:
+                action.setText(f"{zh}{sep}{shortcut}" if sep else zh)
+                clean = zh
+            elif no_paren != main or "&" in main:
+                action.setText(f"{stripped}{sep}{shortcut}" if sep else stripped)
+            icon_name = _MENU_ACTION_ICON.get(clean)
+            if icon_name:
+                action.setIcon(icons.qicon(icon_name, 16))
+        sub = action.menu()
+        if isinstance(sub, QMenu):
+            _localize_menu_actions(sub)
+
+
+def _install_qt_translator(app: QApplication) -> None:
+    if getattr(app, "_kara_qt_translator", None) is not None:
+        return
+    trans_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if not trans_dir:
+        return
+    translator = QTranslator(app)
+    if translator.load("qtbase_zh_CN", trans_dir):
+        app.installTranslator(translator)
+        app._kara_qt_translator = translator  # noqa: SLF001 - 保活
+
+
+def prepare_menu(menu: QMenu) -> None:
+    """给 QMenu 设置透明圆角窗口属性、强制浅色调色板与标准菜单中文化。
+
+    QMenu 的 QSS 圆角只有配合透明窗口及透明 Window 底色才不会在 Windows 上
+    露出黑色四角；同时关闭原生阴影，避免不同系统主题下阴影和圆角叠加产生残影。
     """
     if not isinstance(menu, QMenu):
         return
     if not menu.testAttribute(Qt.WA_TranslucentBackground):
         menu.setAttribute(Qt.WA_TranslucentBackground, True)
+    if menu.testAttribute(Qt.WA_OpaquePaintEvent):
+        menu.setAttribute(Qt.WA_OpaquePaintEvent, False)
     flags = menu.windowFlags()
-    wanted = flags | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+    wanted = flags | Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
     if wanted != flags and not menu.isVisible():
         menu.setWindowFlags(wanted)
     app = QApplication.instance()
     if app is not None:
-        menu.setPalette(app.palette())
+        pal = QPalette(app.palette())
+        pal.setColor(QPalette.Window, Qt.transparent)
+        menu.setPalette(pal)
+    _localize_menu_actions(menu)
+
+
+def _disable_win_menu_dwm_corner(menu: QMenu) -> None:
+    """关闭 Windows 11 DWM 对 QMenu 顶层弹出窗口附加的原生圆角与暗影。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.c_void_p(int(menu.winId()))
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_DONOTROUND = 1
+        pref = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, ctypes.c_uint(33), ctypes.byref(pref), ctypes.sizeof(pref))
+    except Exception:  # noqa: BLE001 - 旧版 Windows 或非桌面环境忽略
+        pass
+
+
+def _apply_menu_rounded_mask(menu: QMenu, radius: float = 10.0) -> None:
+    """用圆角 QRegion 裁剪 QMenu 窗口外缘，彻底裁掉边角可能露出的黑角。"""
+    if menu.width() <= 0 or menu.height() <= 0:
+        return
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(menu.rect()), radius, radius)
+    menu.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
 
 class _MenuPolishFilter(QObject):
@@ -91,11 +197,21 @@ class _MenuPolishFilter(QObject):
 
     def eventFilter(self, watched, event):  # noqa: N802
         if isinstance(watched, QMenu):
-            if event.type() == QEvent.Polish:
+            etype = event.type()
+            if etype in (QEvent.Polish, QEvent.PolishRequest):
                 prepare_menu(watched)
-            elif (event.type() == QEvent.Show
-                  and not watched.testAttribute(Qt.WA_TranslucentBackground)):
-                prepare_menu(watched)
+            elif etype == QEvent.Show:
+                if (not watched.testAttribute(Qt.WA_TranslucentBackground)
+                        or watched.testAttribute(Qt.WA_OpaquePaintEvent)):
+                    prepare_menu(watched)
+                else:
+                    _localize_menu_actions(watched)
+                _disable_win_menu_dwm_corner(watched)
+                _apply_menu_rounded_mask(watched)
+                from . import anim
+                anim.fade_in_window(watched, duration_ms=110)
+            elif etype == QEvent.Resize:
+                _apply_menu_rounded_mask(watched)
         return super().eventFilter(watched, event)
 
 
@@ -148,7 +264,10 @@ def apply_theme(app: QApplication) -> None:
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         palette.setColor(QPalette.Disabled, role, QColor("#A6ABB5"))
     app.setPalette(palette)
+    _install_qt_translator(app)
     _install_menu_filter(app)
+    from . import anim
+    anim.install_global_animations(app)
     qss = (QSS.replace("__FONT__", family)
               .replace("__MONO__", pick_font(MONO_STACK))
               .replace("__MENU_CHECK__", _resource_path("menu_check.png").as_posix())
@@ -337,11 +456,14 @@ QMenu {
 QMenu::item {
     background-color: transparent;
     color: #1E2430;
-    padding: 7px 28px 7px 12px;
+    padding: 7px 16px;
     margin: 1px 0px;
     border: 1px solid transparent;
     border-radius: 6px;
     min-height: 18px;
+}
+QMenu::icon {
+    padding-left: 10px;
 }
 QMenu::item:selected {
     background-color: #EEF4FF;

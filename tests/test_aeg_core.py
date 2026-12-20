@@ -1285,5 +1285,47 @@ class ReadingDeconjugationAndShiftHistoryTests(unittest.TestCase):
         self.assertEqual(by_style["进度"].text, "————————————")
 
 
+class FontPackAndSingleStyleTimingTests(unittest.TestCase):
+    def test_resolve_default_fonts_and_font_pack_provider(self) -> None:
+        from core import styles
+
+        self.addCleanup(styles.register_font_pack_provider, None)
+        styles.register_font_pack_provider(None)
+        self.assertEqual(
+            styles.resolve_default_fonts(),
+            ("Microsoft YaHei", "Microsoft YaHei"),
+        )
+        self.assertEqual(
+            styles.resolve_default_fonts({"main": "Custom Main", "trans": "Custom Trans"}),
+            ("Custom Main", "Custom Trans"),
+        )
+        styles.register_font_pack_provider(lambda: ("Pack Main", "Pack Trans"))
+        self.assertEqual(
+            styles.resolve_default_fonts(),
+            ("Pack Main", "Pack Trans"),
+        )
+
+    def test_single_style_interleave_zero_overlap_and_3s_lead(self) -> None:
+        from core import timing
+
+        rows = [
+            {"start": 5000, "end": 7000, "text": "{\\k200}A", "actor": ""},
+            {"start": 7000, "end": 9000, "text": "{\\k200}B", "actor": ""},
+            {"start": 12700, "end": 14000, "text": "{\\k130}C", "actor": ""},
+        ]
+        out, _intros = timing.interleave(
+            rows, ["和声"], advance=3000, extend=600, sep=4000, countdown=False,
+        )
+        self.assertEqual([r["style"] for r in out], ["和声", "和声", "和声"])
+        # 首句固定提前 3000ms
+        self.assertEqual(out[0]["start"], 2000)
+        # 连续句播完 overlay 后零重叠刷新
+        self.assertEqual(out[1]["start"], out[0]["end"])
+        self.assertEqual(out[0]["end"], 7000)
+        # 间隔 3500ms（< sep=4000，> advance=3000）：提前 3000ms 出现
+        self.assertEqual(out[2]["start"], 12700 - 3000)
+        self.assertGreaterEqual(out[2]["start"], out[1]["end"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -234,16 +234,18 @@ class PreviewEventTests(unittest.TestCase):
         events = result["events"]
         main = [e for e in events if e.style == "K1"]
         trans = [e for e in events if e.style == "K1翻译"]
-        self.assertEqual(len(main), 1)
+        # 单个样式模式：2 句顺序播完 overlay 后在同一框内零重叠刷新下一句
+        self.assertEqual(len(main), 2)
         self.assertEqual(len(trans), 1)
-        self.assertEqual((main[0].start, main[0].end), (0, 800))
+        self.assertEqual((main[0].start, main[0].end), (0, 600))
+        self.assertEqual((main[1].start, main[1].end), (600, 1400))
+        self.assertEqual(main[1].start, main[0].end)
         self.assertEqual((trans[0].start, trans[0].end), (main[0].start, main[0].end))
         self.assertEqual(set(re.findall(r"\{\\k(\d+)\}", trans[0].text)), {"3"})
         self.assertEqual(len(re.findall(r"\{\\k3\}", trans[0].text)), len("翻译 ab"))
-        # 主行 800ms + 翻译 5 字 × k3 的逐字淡出 150ms
         self.assertEqual(result["window_start"], 0)
-        self.assertEqual(result["window_end"], 950)
-        self.assertEqual(result["doc_end"], 950)
+        self.assertEqual(result["window_end"], 1400)
+        self.assertEqual(result["doc_end"], 1400)
 
 
 class PreviewEncoderTests(unittest.TestCase):

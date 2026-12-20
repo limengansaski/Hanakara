@@ -383,6 +383,48 @@ class TemplateStyleDialogUITests(unittest.TestCase):
             self.assertFalse(dlg.preview_canvas._busy)
             self.assertIsNone(dlg._preview_worker)
 
+    def test_play_pause_button_and_cached_bg_preserve_position_and_zoom(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtCore import QEvent
+
+        dlg = self._make_dialog()
+        dlg.show()
+        self.assertEqual(dlg.btn_play_pause.text(), "暂停")
+        dlg.preview_canvas.playbackPausedChanged.emit(True)
+        self.assertEqual(dlg.btn_play_pause.text(), "继续")
+        dlg.preview_canvas.playbackPausedChanged.emit(False)
+        self.assertEqual(dlg.btn_play_pause.text(), "暂停")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_dark = Path(tmp) / "dark.mp4"
+            p_black = Path(tmp) / "black.mp4"
+            p_dark.write_bytes(b"a")
+            p_black.write_bytes(b"b")
+            dlg._preview_videos = {"深灰": str(p_dark), "纯黑": str(p_black)}
+            dlg.preview_canvas.set_video = MagicMock()
+            dlg._schedule_preview = MagicMock()
+            dlg._on_preview_background_changed("纯黑")
+            dlg.preview_canvas.set_video.assert_called_once_with(
+                p_black, preserve_position=True)
+            dlg._schedule_preview.assert_not_called()
+
+        # 双击放大，再次双击或 Esc 恢复且不关闭弹窗
+        dlg.preview_canvas.doubleClicked.emit()
+        self.assertTrue(dlg._preview_zoomed)
+        self.assertTrue(dlg.page_seg.isHidden())
+        self.assertTrue(dlg.page_stack.isHidden())
+        self.assertTrue(dlg._preview_texts_box.isHidden())
+        esc = QKeyEvent(QEvent.Type.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+        dlg.keyPressEvent(esc)
+        self.assertFalse(dlg._preview_zoomed)
+        self.assertFalse(dlg.page_seg.isHidden())
+        self.assertFalse(dlg.page_stack.isHidden())
+        self.assertFalse(dlg._preview_texts_box.isHidden())
+        self.assertTrue(dlg.isVisible())
 
 
 if __name__ == "__main__":

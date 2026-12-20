@@ -452,6 +452,8 @@ class _MiuixComboPopup(QFrame):
         x = max(avail.left() + 6, min(anchor_bl.x(), avail.right() - card_w - 6))
         self.move(x - self.SHADOW_L, y - self.SHADOW_T)
         self.show()
+        from . import anim
+        anim.fade_in_window(self, duration_ms=120)
         self.list_widget.setFocus()
 
     def paintEvent(self, _event) -> None:  # noqa: N802

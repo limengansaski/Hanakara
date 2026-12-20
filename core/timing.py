@@ -119,29 +119,43 @@ def _interleave_single(rows: list[dict], style: str,
                        advance: int, extend: int, sep: int,
                        countdown: bool, countdown_text: str,
                        countdown_style: str) -> tuple[list[dict], list[dict]]:
+    """单个样式单句刷新：播完 overlay 后零重叠刷新下一句，首句/大间隔最多提前 advance（默认 3s）。"""
     last: dict | None = None
+    prev_sing_end = 0
     first_advances: list[int] = []
     section_starts: list[int] = []
 
     for index, line in enumerate(rows):
-        if last is None or line["start"] >= last["end"] + sep:
+        sing_start = int(line["start"])
+        sing_end = int(line["end"])
+        if last is not None and sing_start < last["end"]:
+            # 连续句：截断上一句尾部余量，避免在同一个样式框内重叠
+            clamped_end = max(prev_sing_end, sing_start)
+            tail_cs = max(0, (clamped_end - prev_sing_end) // 10)
+            if last["text"].endswith("{\\k20}"):
+                last["text"] = last["text"][:-6] + (f"{{\\k{tail_cs}}}" if tail_cs > 0 else "")
+            last["end"] = clamped_end
+
+        if last is None or sing_start >= last["end"] + sep:
             if last is not None:
-                extra = min(max(0, extend - 200), max(0, line["start"] - last["end"]))
+                extra = min(max(0, extend - 200), max(0, sing_start - last["end"]))
                 if extra > 0:
                     last["end"] += extra
                     last["text"] += f"{{\\k{extra // 10}}}"
             min_start = last["end"] if last is not None else 0
-            new_start = max(min_start, line["start"] - advance)
-            first_advances.append(max(0, line["start"] - new_start))
+            new_start = max(min_start, sing_start - advance)
+            first_advances.append(max(0, sing_start - new_start))
             section_starts.append(index)
         else:
-            new_start = min(line["start"], last["end"])
+            # 播完上一句 overlay (+ tail) 后刷新下一句，最早不超过 sing_start - advance
+            new_start = max(last["end"], sing_start - advance)
 
-        lead = max(0, line["start"] - new_start) // 10
+        lead = max(0, sing_start - new_start) // 10
         line["text"] = f"{{\\k{lead}}}" + line["text"] + "{\\k20}"
         line["start"] = new_start
-        line["end"] = line["end"] + 200
+        line["end"] = sing_end + 200
         line["style"] = style
+        prev_sing_end = sing_end
         last = line
 
     if rows:

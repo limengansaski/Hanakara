@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import theme
+from . import anim, theme
 from .theme import C
 from .widgets import button
 
@@ -217,6 +217,8 @@ class MiuixDialog(QDialog):
         if title:
             self.setWindowTitle(title)
         self._centered_once = False
+        self._fade_in_done = False
+        self._closing_anim = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
@@ -286,6 +288,22 @@ class MiuixDialog(QDialog):
                 geo = parent.window().frameGeometry()
                 self.move(geo.center().x() - self.width() // 2,
                           geo.center().y() - self.height() // 2)
+        if not self._fade_in_done:
+            self._fade_in_done = True
+            anim.fade_in_window(self, duration_ms=170, slide_dy=8)
+
+    def _finish_done(self, result: int) -> None:
+        self._closing_anim = False
+        QDialog.done(self, result)
+
+    def done(self, result: int) -> None:  # noqa: N802
+        if anim.is_enabled() and self.isVisible() and not self._closing_anim:
+            self._closing_anim = True
+            self.setResult(result)
+            anim.fade_out_window(
+                self, lambda: self._finish_done(result), duration_ms=110)
+            return
+        super().done(result)
 
 
 class _MessagePopup(MiuixDialog):

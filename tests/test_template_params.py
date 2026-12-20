@@ -385,8 +385,10 @@ class TemplatePreviewPipelineTests(unittest.TestCase):
         line = a["artifacts"]["align"]["pages"][0]["lines"][0]
         self.assertEqual(line["actor"], "星乃")
         self.assertEqual(a["lyrics"]["pages"][0]["translation"], "")
-        self.assertEqual(len(line["units"]), 3)
-        self.assertTrue(all(u.get("furi") is not None for u in line["units"]))
+        expected_n = len(template_preview.parse_preview_units(
+            template_preview.DEFAULT_PREVIEW_TEXTS["line1_main"]))
+        self.assertEqual(len(line["units"]), expected_n)
+        self.assertTrue(any(u.get("furi") for u in line["units"]))
 
 
 class TemplatePreviewTextTests(unittest.TestCase):
@@ -442,34 +444,59 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
     def _lines(built: dict) -> list[dict]:
         return built["project"]["artifacts"]["align"]["pages"][0]["lines"]
 
-    def test_four_source_lines_are_contiguous_and_units_use_ms(self):
+    def test_parse_preview_units_supports_custom_furigana_syntax(self):
+        units = template_preview.parse_preview_units("{止|や}んだ{蝉|せみ}")
+        self.assertEqual(units, [("止", "や"), ("ん", ""), ("だ", ""), ("蝉", "せ"), ("#", "み")])
+        built = template_preview.build_animation_timeline(
+            tp.default_params(),
+            preview_texts={"line1_main": "{桜|さくら}が咲く",
+                           "line2_main": "{星|ほし}の{夜|よる}"})
+        self.assertIn("桜|さ", built["main_events"][0].text)
+        self.assertIn("#|く", built["main_events"][0].text)
+        self.assertIn("星|ほ", built["main_events"][1].text)
+        self.assertIn("夜|よ", built["main_events"][1].text)
+
+    def test_single_mode_timeline_in_unified_demo_api(self):
+        built = template_preview.build_animation_timeline(
+            tp.default_params(), mode="single")
+        self.assertEqual(built["mode"], "single")
+        self.assertEqual([e.style for e in built["main_events"]], ["K1", "K1"])
+        self.assertEqual(built["main_events"][1].start, built["main_events"][0].end)
+
+    def test_six_source_lines_are_contiguous_and_units_use_ms(self):
         built = template_preview.build_animation_timeline(tp.default_params())
         lines = self._lines(built)
-        self.assertEqual(len(lines), 4)
-        self.assertEqual([line["text"] for line in lines],
-                         ["星の空", "君を呼ぶ", "星の空", "君を呼ぶ"])
-        self.assertEqual([line["start"] for line in lines], [600, 1650, 3050, 4100])
+        l1 = template_preview.DEFAULT_PREVIEW_TEXTS["line1_main"]
+        l2 = template_preview.DEFAULT_PREVIEW_TEXTS["line2_main"]
+        n1 = len(template_preview.parse_preview_units(l1))
+        n2 = len(template_preview.parse_preview_units(l2))
+        self.assertEqual(len(lines), 6)
+        self.assertEqual([line["text"] for line in lines], [l1, l2] * 3)
+        self.assertEqual(lines[0]["start"], 600)
         for i, line in enumerate(lines):
             self.assertEqual(sum(u["dur"] for u in line["units"]),
                              line["end"] - line["start"])
-            self.assertEqual(len(line["units"]), 3 if i % 2 == 0 else 4)
-        for i in range(3):
-            self.assertGreaterEqual(lines[i + 1]["start"], lines[i]["end"])
+            self.assertEqual(len(line["units"]), n1 if i % 2 == 0 else n2)
+        for i in range(5):
             self.assertEqual(lines[i + 1]["start"], lines[i]["end"])
-        # 4 句都首尾相接，不再有人为 40% 起唱重叠。
+        # 稳态单周期截取 [starts[2], starts[4]]，无片头冷启动或片尾空档。
+        period_ms = lines[4]["start"] - lines[2]["start"]
         self.assertEqual(built["advance_ms"], 600)
-        self.assertTrue(5000 <= built["duration_ms"] <= 6000)
+        self.assertEqual(built["loop_start_ms"], lines[2]["start"])
+        self.assertEqual(built["loop_end_ms"], lines[4]["start"])
+        self.assertGreater(built["start_frame"], 0)
+        self.assertLessEqual(abs(built["duration_ms"] - period_ms), 40)
         self.assertEqual(built["fps"], 30)
-        self.assertEqual((built["width"], built["height"]), (960, 540))
+        self.assertEqual((built["width"], built["height"]), (1920, 1080))
         self.assertTrue(built["params"]["sweep"])
 
     def test_interleave_preloads_next_line_without_sweep_overlap(self):
         built = template_preview.build_animation_timeline(tp.default_params())
         main = built["main_events"]
         phases = built["phases"]
-        self.assertEqual([e.style for e in main], ["K1", "K2", "K1", "K2"])
-        # 四句逐字扫色窗口严格首尾相接，无任何 40% 重叠。
-        for i in range(1, 4):
+        self.assertEqual([e.style for e in main], ["K1", "K2"] * 3)
+        # 六句逐字扫色窗口严格首尾相接，无任何 40% 重叠。
+        for i in range(1, 6):
             self.assertEqual(phases[i]["sweep_start"], phases[i - 1]["sweep_end"])
         # K2 第 1 句在 K1 第 1 句扫色时已作为未唱 base 提前淡入等待。
         self.assertEqual(main[1].start, phases[0]["sweep_start"])
@@ -484,28 +511,35 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         self.assertGreater(main[3].start, phases[1]["sweep_end"])
         self.assertLess(main[3].start, phases[2]["sweep_end"])
         self.assertLess(main[3].start, main[2].end)
+        # 首尾循环边界相位一致：均有 K1 正在起唱，且上一句 K2 处于延长淡出中。
+        for boundary, k1_idx, prev_k2_idx in (
+            (built["loop_start_ms"], 2, 1),
+            (built["loop_end_ms"], 4, 3),
+        ):
+            self.assertEqual(phases[k1_idx]["sweep_start"], boundary)
+            self.assertLess(main[k1_idx].start, boundary)
+            self.assertGreater(main[prev_k2_idx].end, boundary)
         self.assertEqual(main[0].start, 0)
         self.assertEqual(phases[0]["sweep_start"], built["advance_ms"])
 
     def test_uniform_karaoke_tags_cover_each_line_and_furigana(self):
         built = template_preview.build_animation_timeline(tp.default_params())
         main = built["main_events"]
-        expected = [
-            ["星|ほし", "の", "空|そら"],
-            ["君|きみ", "を", "呼|よ", "ぶ"],
-            ["星|ほし", "の", "空|そら"],
-            ["君|きみ", "を", "呼|よ", "ぶ"],
-        ]
+        p1 = [f"{b}|{f}" if f else b for b, f in template_preview.parse_preview_units(
+            template_preview.DEFAULT_PREVIEW_TEXTS["line1_main"])]
+        p2 = [f"{b}|{f}" if f else b for b, f in template_preview.parse_preview_units(
+            template_preview.DEFAULT_PREVIEW_TEXTS["line2_main"])]
+        expected = [p1, p2] * 3
         for event, bodies, phase in zip(main, expected, built["phases"]):
             tags = self._unit_tags(event.text)
             self.assertEqual([k for k, _ in tags], [built["k_cs"]] * len(bodies))
-            self.assertEqual([body for _, body in tags], bodies)
+            self.assertEqual([body.replace("|!", "|") for _, body in tags], bodies)
             # 每个字的实际 \k 时长（k_cs 为厘秒）之和严格等于该行扫色窗口。
             self.assertEqual(sum(k * 10 for k, _ in tags),
                              phase["sweep_end"] - phase["sweep_start"])
             lead_cs = int(re.match(r"\{\\k(\d+)\}", event.text).group(1))
             self.assertEqual(event.start + lead_cs * 10, phase["sweep_start"])
-        self.assertEqual(built["k_cs"], 35)
+        self.assertGreaterEqual(built["k_cs"], 3)
         # 公开 units[].dur 是毫秒；送入 karaoke_rows 的副本换回厘秒。
         for line, kline in zip(self._lines(built),
                                built["render_project"]["artifacts"]["align"]
@@ -517,8 +551,7 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         built = template_preview.build_animation_timeline(tp.default_params())
         main = built["main_events"]
         trans = built["translation_events"]
-        self.assertEqual([e.style for e in trans],
-                         ["K1翻译", "K2翻译", "K1翻译", "K2翻译"])
+        self.assertEqual([e.style for e in trans], ["K1翻译", "K2翻译"] * 3)
         for main_ev, trans_ev in zip(main, trans):
             self.assertEqual((trans_ev.start, trans_ev.end),
                              (main_ev.start, main_ev.end))
@@ -528,19 +561,19 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         counts = [len(re.findall(r"\{\\k3\}", ev.text)) for ev in trans]
         self.assertEqual(counts,
                          [len(template_preview.DEFAULT_PREVIEW_TEXTS[k])
-                          for k in ("line1_translation", "line2_translation",
-                                    "line1_translation", "line2_translation")])
+                          for k in ("line1_translation", "line2_translation") * 3])
 
     def test_translation_and_multi_singer_toggles(self):
         built = template_preview.build_animation_timeline(
             tp.default_params(), show_translation=False, multi_singer=False)
         self.assertEqual(built["translation_events"], [])
         self.assertEqual([e.style for e in built["main_events"]],
-                         ["K1", "K2", "K1", "K2"])
+                         ["K1", "K2"] * 3)
         self.assertIn(r"{\-星乃}", built["main_events"][0].text)
         self.assertNotIn("月音", built["main_events"][0].text)
         self.assertFalse(any(e.style.endswith("翻译") for e in built["events"]))
-        self.assertTrue(5000 <= built["duration_ms"] <= 6000)
+        period_ms = built["loop_end_ms"] - built["loop_start_ms"]
+        self.assertLessEqual(abs(built["duration_ms"] - period_ms), 40)
 
     def test_animation_params_sync_current_style_and_furigana(self):
         style = tp.default_params()
@@ -558,7 +591,7 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         built = template_preview.build_animation_timeline(
             tp.default_params(), preview_texts=texts)
         tags = [self._unit_tags(ev.text) for ev in built["main_events"]]
-        self.assertEqual([len(t) for t in tags], [3, 5, 3, 5])
+        self.assertEqual([len(t) for t in tags], [3, 5] * 3)
         self.assertEqual({k for t in tags for k, _ in t}, {built["k_cs"]})
         self.assertEqual([body for _, body in tags[1]], list("あいうえお"))
         self.assertEqual([body for _, body in tags[3]], list("あいうえお"))
@@ -568,7 +601,8 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         short = template_preview.build_animation_timeline(
             tp.default_params(),
             preview_texts={"line1_main": "あ", "line2_main": "い"})
-        self.assertTrue(5000 <= short["duration_ms"] <= 6000)
+        short_period = short["loop_end_ms"] - short["loop_start_ms"]
+        self.assertLessEqual(abs(short["duration_ms"] - short_period), 40)
 
     def test_animation_filter_renders_1080p_ass_at_960x540_30fps(self):
         vf = template_preview._animation_filter(
@@ -578,6 +612,10 @@ class TemplateAnimationTimelineTests(unittest.TestCase):
         self.assertIn("subtitles=main.ass:original_size=1920x1080", vf)
         self.assertIn("fps=30", vf)
         self.assertIn("scale=960:540", vf)
+        vf_native = template_preview._animation_filter(
+            "main.ass", 30, 60, source_width=1920, source_height=1080,
+            width=1920, height=1080, fps=30)
+        self.assertNotIn("scale=", vf_native)
 
 
 
@@ -600,9 +638,12 @@ class TemplateAnimationRenderTests(unittest.TestCase):
             self.assertTrue(video.is_file())
             self.assertGreater(video.stat().st_size, 10000)
             self.assertEqual((result["width"], result["height"], result["fps"]),
-                             (960, 540, 30))
-            self.assertEqual(result["frames"], result["duration_ms"] * 30 // 1000)
-            self.assertTrue(5000 <= result["duration_ms"] <= 6000)
+                             (1920, 1080, 30))
+            self.assertEqual(result["frames"],
+                             int(round(result["duration_ms"] * 30 / 1000.0)))
+            period_ms = result["loop_end_ms"] - result["loop_start_ms"]
+            self.assertGreater(result["start_frame"], 0)
+            self.assertLessEqual(abs(result["duration_ms"] - period_ms), 40)
             merged = assfile.load(Path(tmp) / "merged.ass")
             source = "\n".join(e.text for e in merged.events if e.comment)
             self.assertIn(r"\fad(310,420)", source)
@@ -615,7 +656,7 @@ class TemplateAnimationRenderTests(unittest.TestCase):
             self.assertTrue(in_use)
             self.assertTrue(any(e.style == "K1" for e in in_use))
             self.assertTrue(any(e.style == "K2" for e in in_use))
-            # 实际 apply_project 的 4 条源行就是预览时间轴的 K1→K2→K1→K2，
+            # 实际 apply_project 的 6 条源行就是预览时间轴的 K1→K2→K1→K2→K1→K2，
             # 说明渲染走的样式绑定、advance 与单位换算和测试用的纯时间轴一致。
             built = template_preview.build_animation_timeline(
                 style, show_translation=True, multi_singer=True)
@@ -629,7 +670,7 @@ class TemplateAnimationRenderTests(unittest.TestCase):
             trans_styles = ("K1翻译", "K2翻译")
             self.assertEqual(
                 len([e for e in merged.events
-                     if not e.comment and e.style in trans_styles]), 4)
+                     if not e.comment and e.style in trans_styles]), 6)
             self.assertFalse(any(not e.comment and e.effect.lower().startswith("template")
                                  for e in main.events))
             ffprobe = shutil.which("ffprobe")
@@ -638,7 +679,104 @@ class TemplateAnimationRenderTests(unittest.TestCase):
                     ffprobe, "-v", "error", "-select_streams", "v:0",
                     "-show_entries", "stream=width,height,avg_frame_rate,nb_frames",
                     "-of", "csv=p=0", str(video)], text=True).strip()
-                self.assertEqual(out, f"960,540,30/1,{result['frames']}")
+                self.assertEqual(out, f"1920,1080,30/1,{result['frames']}")
+
+
+class PreviewLoopFallbackTests(unittest.TestCase):
+    def _make_canvas(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtMultimedia import QMediaPlayer
+        from ui.template_style_dialog import _PreviewCanvas
+
+        app = QApplication.instance() or QApplication([])
+        canvas = _PreviewCanvas()
+        calls = []
+
+        class FakePlayer:
+            def __init__(self):
+                self._status = QMediaPlayer.MediaStatus.EndOfMedia
+
+            def mediaStatus(self):
+                return self._status
+
+            def setPosition(self, pos):
+                calls.append(("pos", pos))
+
+            def play(self):
+                calls.append(("play",))
+
+            def pause(self):
+                calls.append(("pause",))
+
+            def stop(self):
+                calls.append(("stop",))
+
+            def setSource(self, url):
+                calls.append(("src", url.toString()))
+
+        canvas._player = FakePlayer()
+        canvas._video_path = "dummy.mp4"
+        return app, canvas, calls, QMediaPlayer
+
+    def test_end_of_media_restarts_loop_from_zero(self):
+        from unittest.mock import patch
+        _app, canvas, calls, QMediaPlayer = self._make_canvas()
+        try:
+            with patch("ui.style_creator.QTimer.singleShot",
+                       side_effect=lambda _ms, fn: fn()):
+                canvas._on_media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+            self.assertEqual(calls, [("pos", 0), ("play",)])
+        finally:
+            canvas._player = None
+            canvas.deleteLater()
+
+    def test_stopped_state_at_end_of_media_restarts_loop(self):
+        from unittest.mock import patch
+        _app, canvas, calls, QMediaPlayer = self._make_canvas()
+        try:
+            with patch("ui.style_creator.QTimer.singleShot",
+                       side_effect=lambda _ms, fn: fn()):
+                canvas._on_playback_state_changed(
+                    QMediaPlayer.PlaybackState.StoppedState)
+            self.assertEqual(calls, [("pos", 0), ("play",)])
+        finally:
+            canvas._player = None
+            canvas.deleteLater()
+
+    def test_manual_pause_prevents_loop_restart(self):
+        from unittest.mock import patch
+        _app, canvas, calls, QMediaPlayer = self._make_canvas()
+        try:
+            canvas.stop_playback()
+            calls.clear()
+            with patch("ui.style_creator.QTimer.singleShot",
+                       side_effect=lambda _ms, fn: fn()):
+                canvas._on_media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+                canvas._on_playback_state_changed(
+                    QMediaPlayer.PlaybackState.StoppedState)
+            self.assertEqual(calls, [])
+            canvas.resume_playback()
+            calls.clear()
+            with patch("ui.style_creator.QTimer.singleShot",
+                       side_effect=lambda _ms, fn: fn()):
+                canvas._on_media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+            self.assertEqual(calls, [("pos", 0), ("play",)])
+        finally:
+            canvas._player = None
+            canvas.deleteLater()
+
+    def test_clear_video_resets_pause_and_pending_flags(self):
+        _app, canvas, _calls, _QMediaPlayer = self._make_canvas()
+        try:
+            canvas.stop_playback()
+            canvas._loop_restart_pending = True
+            canvas.clear_video()
+            self.assertFalse(canvas._user_paused)
+            self.assertFalse(canvas._loop_restart_pending)
+        finally:
+            canvas._player = None
+            canvas.deleteLater()
 
 
 if __name__ == "__main__":

@@ -22,20 +22,24 @@ PREVIEW_PLAY_RES = [1920, 1080]
 PREVIEW_AT_MS = 900
 # 预览背景：深灰（中深灰，明显区别于纯黑）、纯黑、浅灰。
 DEFAULT_PREVIEW_TEXTS = {
-    "line1_main": "星の空",
-    "line1_translation": "星辰之空",
-    "line2_main": "君を呼ぶ",
-    "line2_translation": "呼唤你",
+    "line1_main": "{止|や}んだ{蝉|せみ}{時|し}{雨|ぐれ}から",
+    "line1_translation": "蝉时雨停歇之际",
+    "line2_main": "{夢|ゆめ}{唄|うた}う{鈴|すず}{虫|むし}の{声|こえ}",
+    "line2_translation": "铃虫鸣唱着梦谣",
 }
 PREVIEW_BACKGROUNDS = {"深灰": "4A4F57", "纯黑": "000000", "浅灰": "E5E8EE"}
 PREVIEW_BACKGROUND_DEFAULT = "深灰"
 
 
-_DEFAULT_FURI_UNITS = {
-    "星の空": [("星", "ほし", 500), ("の", "", 300), ("空", "そら", 500)],
-    "君を呼ぶ": [("君", "きみ", 2500), ("を", "", 1500),
-                 ("呼", "よ", 2000), ("ぶ", "", 2000)],
-}
+def parse_preview_units(text: str) -> list[tuple[str, str]]:
+    """统一解析预览文本的 {汉字|假名} 注音语法（复用 timing.line_to_units）。"""
+    body = str(text or "")
+    if not body:
+        return [(" ", "")]
+    parsed = timing.line_to_units(body)
+    if not parsed:
+        return [(" ", "")]
+    return [(str(u.get("base") or ""), str(u.get("furi") or "")) for u in parsed]
 
 
 def normalize_preview_texts(preview_texts: dict | None = None) -> dict:
@@ -49,18 +53,13 @@ def normalize_preview_texts(preview_texts: dict | None = None) -> dict:
 
 
 def _preview_units(text: str, total_ms: int, actor: str) -> list[dict]:
-    """有原内置测试文本时沿用其假名；自定义文本按字符均分时长、不带假名。"""
-    preset = _DEFAULT_FURI_UNITS.get(text)
-    if preset:
-        return [{"base": b, "furi": f, "dur": d, "actor": actor}
-                for b, f, d in preset]
-    body = text if text else " "
-    chars = list(body)
-    n = max(1, len(chars))
+    """解析 {汉字|假名} 并按单元均分总时长。"""
+    pairs = parse_preview_units(text)
+    n = max(1, len(pairs))
     base, rem = divmod(int(total_ms), n)
-    return [{"base": ch, "furi": "",
+    return [{"base": b, "furi": f,
              "dur": max(1, base + (1 if i < rem else 0)), "actor": actor}
-            for i, ch in enumerate(chars)]
+            for i, (b, f) in enumerate(pairs)]
 
 
 def sample_project(*, show_translation: bool = True,
@@ -190,8 +189,8 @@ def render_preview(workdir, style: dict | None = None, *,
 
 
 # ------------------------------------------------------------ 动态循环预览
-ANIMATION_WIDTH = 960
-ANIMATION_HEIGHT = 540
+ANIMATION_WIDTH = 1920
+ANIMATION_HEIGHT = 1080
 ANIMATION_FPS = 30
 ANIMATION_PARTS = 4
 ANIMATION_TAIL_MS = 150
@@ -199,8 +198,8 @@ ANIMATION_MIN_DURATION_MS = 5000
 ANIMATION_ADVANCE_MS = 600
 ANIMATION_EXTEND_MS = 200
 ANIMATION_SEP_MS = 10 ** 9
-ANIMATION_SWEEP_TARGET_MS = 1400
-ANIMATION_SWEEP_BUDGET_MS = 4900
+ANIMATION_SWEEP_TARGET_MS = 2000
+ANIMATION_SWEEP_BUDGET_MS = 10000
 ANIMATION_TRANSLATION_SPEED = 3
 # 只预览模板参数，不读取用户当前工程的轨道绑定/样式组。
 ANIMATION_PREVIEW_BINDINGS = {
@@ -215,12 +214,8 @@ ANIMATION_PREVIEW_BINDINGS = {
 
 
 def _animation_unit_pairs(text: str) -> list[tuple[str, str]]:
-    """把预览文本拆成视觉单元；默认示例保留内置注音，自定义文本逐字拆分。"""
-    preset = _DEFAULT_FURI_UNITS.get(text)
-    if preset:
-        return [(base, furi) for base, furi, _dur in preset]
-    body = text if text else " "
-    return [(char, "") for char in body]
+    """把预览文本解析为视觉单元（完整支持自定义 {汉字|假名} 注音）。"""
+    return parse_preview_units(text)
 
 
 def _animation_unit_k_cs(longest_units: int, total_units: int = 0) -> int:
@@ -285,17 +280,21 @@ def animation_params(style: dict | None, *, show_translation: bool = True,
 def build_animation_timeline(style: dict | None = None, *,
                              show_translation: bool = True,
                              multi_singer: bool = True,
-                             preview_texts: dict | None = None) -> dict:
-    """构造 K1→K2→K1→K2 四句连续歌词的双层交错时间轴（纯函数）。
+                             preview_texts: dict | None = None,
+                             mode: str = "dual",
+                             width: int = ANIMATION_WIDTH,
+                             height: int = ANIMATION_HEIGHT,
+                             fps: int = ANIMATION_FPS) -> dict:
+    """构造双层稳态循环（mode="dual"）或单样式顺序刷新（mode="single"）时间轴。
 
-    4 句源歌词首尾相接、互不重叠；入场提前量完全交给 timing.interleave
-    的 advance 生成：K1 扫色时 K2 已在下方淡入等待；K1 扫完后 K2 开始
-    扫色，同时 K1 同层事件在上句结束点刷新为下一句 K1；K2 扫完后新 K1
-    开唱，K2 同层事件刷新为下一句 K2。默认文本每句约 1.05–1.4 秒。
+    - dual：6 句连续源歌词（[line1, line2] * 3），截取稳态单周期 [starts[2], starts[4]]，
+      首尾帧相位完全一致，无片头冷启动或片尾空档。
+    - single：2 句连续源歌词（[line1, line2]），在同一 K1 样式框内播完 overlay 后零重叠刷新。
 
     返回的 project 中 units[].dur 与 line.start/end 同为毫秒；真正交给
     template.karaoke_rows 时使用 render_project（已换算为 ASS \\k 厘秒）。
     """
+    is_single = (mode == "single")
     texts = normalize_preview_texts(preview_texts)
     actor = "星乃;月音" if multi_singer else "星乃"
     # 空主词用半角空格占位，保持歌词行/翻译行对齐，不显示任何可见字。
@@ -303,19 +302,20 @@ def build_animation_timeline(style: dict | None = None, *,
     line2_text = texts["line2_main"] or " "
     trans1 = texts["line1_translation"]
     trans2 = texts["line2_translation"]
+    repeat = 1 if is_single else 3
     pair_sets = [_animation_unit_pairs(t) for t in (
-        line1_text, line2_text, line1_text, line2_text)]
-    source_texts = [line1_text, line2_text, line1_text, line2_text]
-    source_trans = [trans1, trans2, trans1, trans2]
-    k_cs = _animation_unit_k_cs(
-        max(len(p) for p in pair_sets),
-        sum(len(p) for p in pair_sets))
+        line1_text, line2_text) * repeat]
+    source_texts = [line1_text, line2_text] * repeat
+    source_trans = [trans1, trans2] * repeat
+    n_lines = len(source_texts)
+    budget_units = sum(len(p) for p in pair_sets) if is_single else sum(len(p) for p in pair_sets[:4])
+    k_cs = _animation_unit_k_cs(max(len(p) for p in pair_sets), budget_units)
     unit_ms = k_cs * 10
-    # 源歌词的 4 句按时间首尾相接（无扫色重叠）。第一句 start=advance，
-    # 这样 timing.interleave 会自动把第一句事件移到 0ms 作为入场预卷。
+    advance_ms = 0 if is_single else ANIMATION_ADVANCE_MS
+    # 源歌词首尾相接（无扫色重叠）。
     starts: list[int] = []
     ends: list[int] = []
-    cursor = ANIMATION_ADVANCE_MS
+    cursor = advance_ms
     for pairs in pair_sets:
         starts.append(cursor)
         cursor += len(pairs) * unit_ms
@@ -325,7 +325,7 @@ def build_animation_timeline(style: dict | None = None, *,
          "start": starts[i], "end": ends[i], "actor": actor,
          "translation_actors": [actor] * len(source_trans[i]),
          "units": _animation_units(pair_sets[i], unit_ms, actor)}
-        for i in range(4)
+        for i in range(n_lines)
     ]
     project = {
         "id": "tpl_style_preview",
@@ -347,10 +347,11 @@ def build_animation_timeline(style: dict | None = None, *,
     render_project = _animation_karaoke_project(project)
     artifact = render_project["artifacts"]["align"]
     trans_map = {(0, i): (source_trans[i] if show_translation else "")
-                 for i in range(4)}
+                 for i in range(n_lines)}
     rows = template.karaoke_rows(artifact, trans_map)
+    style_names = ["K1"] if is_single else ["K1", "K2"]
     converted, _intros = timing.interleave(
-        rows, ["K1", "K2"], advance=ANIMATION_ADVANCE_MS,
+        rows, style_names, advance=advance_ms,
         extend=ANIMATION_EXTEND_MS, sep=ANIMATION_SEP_MS, countdown=False)
     for row in converted:
         row["trans_style"] = ("K1翻译" if row.get("style") == "K1" else "K2翻译")
@@ -370,38 +371,44 @@ def build_animation_timeline(style: dict | None = None, *,
          "event_start": int(converted[i]["start"]),
          "event_end": int(converted[i]["end"]),
          "sweep_start": starts[i], "sweep_end": ends[i]}
-        for i in range(4)
+        for i in range(n_lines)
     ]
-    # 翻译模板的逐字事件会比源行多走一段（每字 30ms），预留该尾巴。
-    timeline_end = int(converted[-1]["end"])
-    if show_translation:
-        timeline_end = max(
-            [timeline_end]
-            + [int(row["end"]) + len(source_trans[i])
-               * ANIMATION_TRANSLATION_SPEED * 10
-               for i, row in enumerate(converted) if source_trans[i]])
-    duration_ms = max(ANIMATION_MIN_DURATION_MS, timeline_end + ANIMATION_TAIL_MS)
-    frames = max(2, int(math.ceil(duration_ms * ANIMATION_FPS / 1000.0 - 1e-9)))
-    duration_ms = int(round(frames * 1000.0 / ANIMATION_FPS))
+    if is_single:
+        loop_start_ms = 0
+        loop_end_ms = int(converted[-1]["end"])
+    else:
+        # 截取稳态单周期 [starts[2], starts[4]]：首尾帧均位于 K1 起唱瞬间、
+        # 上一句 K2 刚唱完正在淡出、下一句 K2 即将刷新的同一相位，无片头/片尾空档。
+        loop_start_ms = starts[2]
+        loop_end_ms = starts[4]
+    fps_val = max(1, int(fps))
+    start_frame = int(round(loop_start_ms * fps_val / 1000.0))
+    end_frame = int(round(loop_end_ms * fps_val / 1000.0))
+    frames = max(2, end_frame - start_frame)
+    duration_ms = int(round(frames * 1000.0 / fps_val))
     return {
         "project": project,
         "render_project": render_project,
         "lines": lines,
+        "mode": "single" if is_single else "dual",
         "params": animation_params(
             style, show_translation=show_translation,
-            advance_ms=ANIMATION_ADVANCE_MS),
+            advance_ms=advance_ms),
         "events": main_events + trans_events,
         "main_events": main_events,
         "translation_events": trans_events,
         "phases": phases,
         "k_cs": k_cs,
         "unit_ms": unit_ms,
-        "advance_ms": ANIMATION_ADVANCE_MS,
+        "advance_ms": advance_ms,
+        "start_frame": start_frame,
+        "loop_start_ms": loop_start_ms,
+        "loop_end_ms": loop_end_ms,
         "duration_ms": duration_ms,
         "frames": frames,
-        "fps": ANIMATION_FPS,
-        "width": ANIMATION_WIDTH,
-        "height": ANIMATION_HEIGHT,
+        "fps": fps_val,
+        "width": int(width),
+        "height": int(height),
         "play_res": list(PREVIEW_PLAY_RES),
     }
 
@@ -417,33 +424,62 @@ def _animation_filter(ass_name: str, start_frame: int, n_frames: int, *,
                       width: int, height: int, fps: int) -> str:
     start = start_frame / float(fps)
     end = (start_frame + n_frames) / float(fps)
+    scale_part = (
+        f",scale={width}:{height}:flags=lanczos"
+        if (int(width), int(height)) != (int(source_width), int(source_height))
+        else ""
+    )
     return (f"trim=start={start:.6f}:end={end:.6f},"
             f"subtitles={_escape_subtitles_name(ass_name)}:"
             f"original_size={source_width}x{source_height},"
             "setpts=PTS-STARTPTS,"
-            f"fps={fps},scale={width}:{height}:flags=lanczos")
+            f"fps={fps}{scale_part}")
 
 
-def render_animation(workdir, style: dict | None = None, *,
-                     show_translation: bool = True, multi_singer: bool = True,
-                     background: str = PREVIEW_BACKGROUND_DEFAULT,
-                     preview_texts: dict | None = None, encoder: str | None = None,
-                     cancelled=None, proc_lock=None, procs=None) -> dict:
-    """用 aegisub-cli 展开当前模板参数，再用 libass 并行分片渲染循环 MP4。"""
+def render_karaoke_demo(workdir, *,
+                        template_style: dict | None = None,
+                        preview_texts: dict | None = None,
+                        mode: str = "dual",
+                        show_translation: bool = True,
+                        multi_singer: bool = True,
+                        background: str = PREVIEW_BACKGROUND_DEFAULT,
+                        backgrounds: list[str] | None = None,
+                        width: int = ANIMATION_WIDTH,
+                        height: int = ANIMATION_HEIGHT,
+                        fps: int = ANIMATION_FPS,
+                        encoder: str | None = None,
+                        cancelled=None, proc_lock=None, procs=None) -> dict:
+    """统一卡拉 OK 动态演示渲染接口（供模板参数与样式编辑等场景复用）。
+
+    传入 `backgrounds` 时仅运行一次 `aegisub-cli` 生成 `main.ass`，
+    再并行分片编码多张背景视频，供界面切换底色时秒切零等待。
+    """
     td = Path(workdir)
     td.mkdir(parents=True, exist_ok=True)
+    is_single = (mode == "single")
     built = build_animation_timeline(
-        style, show_translation=show_translation, multi_singer=multi_singer,
-        preview_texts=preview_texts)
+        template_style, show_translation=show_translation,
+        multi_singer=multi_singer, preview_texts=preview_texts,
+        mode="single" if is_single else "dual",
+        width=width, height=height, fps=fps)
     is_cancelled = cancelled or (lambda: False)
     if is_cancelled():
         raise template.Cancelled()
+    bindings = {
+        "主词": {
+            "mode": "single" if is_single else "dual",
+            "styles": ["K1"] if is_single else ["K1", "K2"],
+            "no_trans_styles": [],
+            "trans_styles": ["K1翻译"] if is_single else ["K1翻译", "K2翻译"],
+            "countdown": False,
+        },
+    }
     old_projects = projects.PROJECTS
     projects.PROJECTS = td / "preview_projects"
     try:
         template.apply_project(
             built["render_project"], td, built["params"],
-            cancelled=is_cancelled, bindings=ANIMATION_PREVIEW_BINDINGS)
+            cancelled=is_cancelled, bindings=bindings)
     finally:
         projects.PROJECTS = old_projects
     if is_cancelled():
@@ -451,43 +487,73 @@ def render_animation(workdir, style: dict | None = None, *,
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("PATH 里找不到 ffmpeg")
-    video_path = td / "preview.mp4"
     source_w, source_h = built["play_res"]
-    fps = built["fps"]
+    fps_val = built["fps"]
     warnings: list[str] = []
     encoder_name = str(encoder or preview_encode_core.preview_encoder())
-    bg_hex = _background_hex(background)
+
+    raw_bgs = list(backgrounds) if backgrounds else [background]
+    bg_list: list[str] = []
+    for name in [background, *raw_bgs]:
+        if name not in bg_list:
+            bg_list.append(name)
 
     def _filter_for_chunk(chunk_start: int, chunk_frames: int) -> str:
         return _animation_filter(
             "main.ass", chunk_start, chunk_frames,
             source_width=source_w, source_height=source_h,
-            width=built["width"], height=built["height"], fps=fps)
-
-    def _attempt(name: str) -> bool:
-        return preview_encode_core.encode_preview_chunks(
-            ffmpeg, td, 0, built["frames"], video_path, name,
-            source_width=source_w, source_height=source_h, fps=fps,
-            filter_for_chunk=_filter_for_chunk, background="0x" + bg_hex,
-            parts=ANIMATION_PARTS, cancelled=is_cancelled,
-            proc_lock=proc_lock, procs=procs)
+            width=built["width"], height=built["height"], fps=fps_val)
 
     def _fallback(name: str) -> None:
         warnings.append(
             preview_encode_core.ENCODER_LABELS.get(name, name.upper())
             + " 编码失败，已回退 CPU")
 
-    encoded = preview_encode_core.run_preview_encoders(
-        encoder_name, _attempt, cancelled=is_cancelled, fallback=_fallback)
-    if is_cancelled():
-        raise template.Cancelled()
-    if not encoded or not video_path.is_file() or video_path.stat().st_size <= 0:
-        suffix = "；" + "；".join(dict.fromkeys(warnings)) if warnings else ""
-        raise RuntimeError("ffmpeg 动态预览渲染失败" + suffix)
+    videos: dict[str, str] = {}
+    for idx, bg_name in enumerate(bg_list):
+        if is_cancelled():
+            raise template.Cancelled()
+        bg_hex = _background_hex(bg_name)
+        out_name = "preview.mp4" if len(bg_list) == 1 else f"preview_{idx}.mp4"
+        out_path = td / out_name
+
+        def _attempt(name: str, *, _bg_hex: str = bg_hex,
+                     _out_path: Path = out_path) -> bool:
+            return preview_encode_core.encode_preview_chunks(
+                ffmpeg, td, built["start_frame"], built["frames"], _out_path, name,
+                source_width=source_w, source_height=source_h, fps=fps_val,
+                filter_for_chunk=_filter_for_chunk, background="0x" + _bg_hex,
+                parts=ANIMATION_PARTS, cancelled=is_cancelled,
+                proc_lock=proc_lock, procs=procs)
+
+        encoded = preview_encode_core.run_preview_encoders(
+            encoder_name, _attempt, cancelled=is_cancelled, fallback=_fallback)
+        if is_cancelled():
+            raise template.Cancelled()
+        if not encoded or not out_path.is_file() or out_path.stat().st_size <= 0:
+            suffix = "；" + "；".join(dict.fromkeys(warnings)) if warnings else ""
+            raise RuntimeError("ffmpeg 动态预览渲染失败" + suffix)
+        videos[bg_name] = str(out_path)
+
     return {
         **{key: built[key] for key in (
-            "duration_ms", "frames", "fps", "width", "height", "k_cs",
-            "unit_ms", "advance_ms", "phases")},
-        "video": str(video_path),
+            "mode", "duration_ms", "frames", "fps", "width", "height", "k_cs",
+            "unit_ms", "advance_ms", "start_frame", "loop_start_ms",
+            "loop_end_ms", "phases")},
+        "video": videos[bg_list[0]],
+        "videos": videos,
         "warnings": warnings,
     }
+
+
+def render_animation(workdir, style: dict | None = None, *,
+                     show_translation: bool = True, multi_singer: bool = True,
+                     background: str = PREVIEW_BACKGROUND_DEFAULT,
+                     preview_texts: dict | None = None, encoder: str | None = None,
+                     cancelled=None, proc_lock=None, procs=None) -> dict:
+    """兼容入口：委托给统一的 render_karaoke_demo()。"""
+    return render_karaoke_demo(
+        workdir, template_style=style, preview_texts=preview_texts,
+        mode="dual", show_translation=show_translation,
+        multi_singer=multi_singer, background=background, encoder=encoder,
+        cancelled=cancelled, proc_lock=proc_lock, procs=procs)

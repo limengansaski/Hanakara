@@ -88,7 +88,7 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.4.1")
+        self.ver = QLabel("v0.0.4.2")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
@@ -377,7 +377,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.4.1：Hanakara 桌面版")
+        self._note("v0.0.4.2：Hanakara 桌面版")
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
@@ -1389,6 +1389,13 @@ class MainWindow(QWidget):
             self.root.style().unpolish(self.root)
             self.root.style().polish(self.root)
         super().changeEvent(e)
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        if not getattr(self, "_kara_shown_once", False):
+            self._kara_shown_once = True
+            from . import anim
+            anim.fade_in_window(self, duration_ms=190)
 
     def closeEvent(self, e):  # noqa: N802
         self._shutdown_all_pages(final=True)

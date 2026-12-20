@@ -1817,6 +1817,8 @@ class MenuThemeUITests(unittest.TestCase):
             "background-color: #FFFFFF;",
             "background-color: #EEF4FF;",
             "color: #A6ABB5;",
+            "padding: 7px 16px;",
+            "QMenu::icon",
             "__MENU_CHECK__",
         ):
             self.assertIn(token, qss)
@@ -1829,13 +1831,107 @@ class MenuThemeUITests(unittest.TestCase):
         menu = QMenu()
         theme.prepare_menu(menu)
         self.assertTrue(menu.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertFalse(menu.testAttribute(Qt.WA_OpaquePaintEvent))
+        self.assertTrue(bool(menu.windowFlags() & Qt.Popup))
         self.assertTrue(bool(menu.windowFlags() & Qt.FramelessWindowHint))
         self.assertTrue(bool(menu.windowFlags() & Qt.NoDropShadowWindowHint))
+        self.assertEqual(menu.palette().color(QPalette.Window).alpha(), 0)
         self.assertEqual(
-            menu.palette().color(QPalette.Window),
-            self.app.palette().color(QPalette.Window),
+            menu.palette().color(QPalette.Base),
+            self.app.palette().color(QPalette.Base),
         )
         menu.deleteLater()
+
+    def test_standard_text_context_menu_localized_to_chinese(self) -> None:
+        from PySide6.QtWidgets import QLineEdit
+        from ui import theme
+
+        edit = QLineEdit("hello")
+        menu = edit.createStandardContextMenu()
+        try:
+            theme.prepare_menu(menu)
+            labels = [act.text().split("\t", 1)[0] for act in menu.actions()
+                      if not act.isSeparator()]
+            for expected in ("撤销", "重做", "剪切", "复制", "粘贴", "删除", "全选"):
+                self.assertIn(expected, labels)
+            for act in menu.actions():
+                label = act.text().split("\t", 1)[0]
+                if label in ("撤销", "重做", "剪切", "复制", "粘贴", "删除", "全选"):
+                    self.assertFalse(act.icon().isNull(), f"{label} 缺少图标")
+        finally:
+            menu.deleteLater()
+            edit.deleteLater()
+
+    def test_miuix_edit_icons_and_edit_menu_attachment(self) -> None:
+        from PySide6.QtWidgets import QMenu
+        from ui import icons, theme
+
+        for name in ("undo", "redo", "cut", "copy", "paste", "delete",
+                     "select_all", "find", "replace"):
+            self.assertIn(name, icons.NAMES)
+            self.assertFalse(icons.qicon(name, 16).isNull(), name)
+
+        menu = QMenu()
+        try:
+            for text in ("撤销\tCtrl+Z", "重做\tCtrl+Y", "剪切\tCtrl+X",
+                         "复制\tCtrl+C", "粘贴\tCtrl+V", "查找\tCtrl+F",
+                         "替换\tCtrl+H"):
+                menu.addAction(text)
+            theme.prepare_menu(menu)
+            for act in menu.actions():
+                self.assertFalse(act.icon().isNull(), f"{act.text()} 缺少 Miuix 图标")
+        finally:
+            menu.deleteLater()
+
+    def test_qt_zh_mnemonic_menus_normalized_and_get_miuix_icons(self) -> None:
+        from PySide6.QtWidgets import QMenu
+        from ui import icons, theme
+
+        cases = [
+            ("撤消(&U)\tCtrl+Z", "撤销\tCtrl+Z", "undo"),
+            ("恢复(&R)\tCtrl+Y", "重做\tCtrl+Y", "redo"),
+            ("剪切(&T)\tCtrl+X", "剪切\tCtrl+X", "cut"),
+            ("复制(&C)\tCtrl+C", "复制\tCtrl+C", "copy"),
+            ("粘贴(&P)\tCtrl+V", "粘贴\tCtrl+V", "paste"),
+            ("删除(&D)", "删除", "delete"),
+            ("全选(&A)\tCtrl+A", "全选\tCtrl+A", "select_all"),
+            ("更改歌手…", "更改歌手…", "annotate"),
+        ]
+        menu = QMenu()
+        try:
+            for raw, _expected, _icon in cases:
+                menu.addAction(raw)
+            theme.prepare_menu(menu)
+            for act, (_raw, expected, icon_name) in zip(menu.actions(), cases):
+                self.assertEqual(act.text(), expected)
+                self.assertFalse(act.icon().isNull(), f"{expected} 缺少图标")
+                self.assertEqual(
+                    act.icon().cacheKey(),
+                    icons.qicon(icon_name, 16).cacheKey(),
+                )
+        finally:
+            menu.deleteLater()
+
+    def test_menu_rounded_mask_clips_bottom_right_corner(self) -> None:
+        from PySide6.QtCore import QEvent, QPoint, QSize
+        from PySide6.QtGui import QResizeEvent
+        from PySide6.QtWidgets import QMenu
+        from ui import theme
+
+        menu = QMenu()
+        menu.addAction("复制")
+        menu.addAction("粘贴")
+        filt = theme._MenuPolishFilter(self.app)
+        try:
+            menu.resize(160, 96)
+            filt.eventFilter(menu, QResizeEvent(QSize(160, 96), QSize(0, 0)))
+            mask = menu.mask()
+            self.assertFalse(mask.isEmpty())
+            self.assertTrue(mask.contains(QPoint(80, 48)))
+            self.assertFalse(mask.contains(QPoint(159, 95)))
+            self.assertFalse(mask.contains(QPoint(0, 0)))
+        finally:
+            menu.deleteLater()
 
     def test_menu_filter_covers_standard_text_context_menus(self) -> None:
         from PySide6.QtWidgets import QLineEdit, QPlainTextEdit

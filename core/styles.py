@@ -14,6 +14,35 @@ from .assfile import STYLE_FIELDS, load as load_ass
 LIBRARY_DIR = storage.DATA / "style_libraries"
 LEGACY_PATH = storage.DATA / "style_library.json"
 DEFAULT_NAME = "我的样式库"
+DEFAULT_MAIN_FONT = "Microsoft YaHei"
+DEFAULT_TRANS_FONT = "Microsoft YaHei"
+
+_FONT_PACK_PROVIDER = None
+
+
+def register_font_pack_provider(provider) -> None:
+    """预留字体包扩展接口：注册返回 (main_font, trans_font) 或 {"main", "trans"} 的回调。"""
+    global _FONT_PACK_PROVIDER
+    _FONT_PACK_PROVIDER = provider
+
+
+def resolve_default_fonts(font_pack: dict | None = None) -> tuple[str, str]:
+    """解析新建样式组的默认 (主词字体, 翻译字体)，默认回退微软雅黑。"""
+    raw = font_pack
+    if raw is None and callable(_FONT_PACK_PROVIDER):
+        try:
+            raw = _FONT_PACK_PROVIDER()
+        except Exception:  # noqa: BLE001
+            raw = None
+    if isinstance(raw, dict):
+        main_f = str(raw.get("main") or "").strip() or DEFAULT_MAIN_FONT
+        trans_f = str(raw.get("trans") or "").strip() or DEFAULT_TRANS_FONT
+        return main_f, trans_f
+    if isinstance(raw, (tuple, list)) and len(raw) >= 2:
+        main_f = str(raw[0] or "").strip() or DEFAULT_MAIN_FONT
+        trans_f = str(raw[1] or "").strip() or DEFAULT_TRANS_FONT
+        return main_f, trans_f
+    return DEFAULT_MAIN_FONT, DEFAULT_TRANS_FONT
 
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\s]+')
 

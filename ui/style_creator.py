@@ -253,23 +253,36 @@ def _build_preview_events(
         return {"events": events, "window_start": window_start,
                 "window_end": window_end, "doc_end": window_end}
 
-    # 单行循环包含翻译淡出
-    main_text = _preview_line_text(units1, k, fill) + f"{{\\k{_PREVIEW_TAIL_MS // 10}}}"
-    main_end = fill + _PREVIEW_TAIL_MS
-    events.append(assfile.Event(
-        layer=0, start=0, end=main_end, style=s1, name="预览",
-        effect="karaoke", text=main_text, comment=False))
-    row = {
-        "start": 0, "end": main_end, "text": main_text, "style": s1,
-        "trans_style": tr1, "translation": trans1 if with_trans else "",
-        "actor": "", "translation_actors": [], "effect": "karaoke",
-    }
+    # 单个样式：用 2 句顺序播完 overlay 后在同一框内刷新下一句
+    single_rows = []
+    for index in range(2):
+        units = units1 if index == 0 else units2
+        single_rows.append({
+            "start": index * fill,
+            "end": (index + 1) * fill,
+            "text": _preview_line_text(units, k, fill),
+            "style": s1,
+            "trans_style": tr1,
+            "translation": (trans1 if index == 0 else trans2) if with_trans else "",
+            "actor": "",
+            "translation_actors": [],
+            "effect": "karaoke",
+        })
+    converted, _intros = timing_core.interleave(
+        single_rows, [s1], advance=0, extend=_PREVIEW_TAIL_MS,
+        sep=10 ** 9, countdown=False)
+    for row in converted:
+        events.append(assfile.Event(
+            layer=0, start=int(row["start"]), end=int(row["end"]),
+            style=str(row["style"]), name="预览", effect="karaoke",
+            text=str(row["text"]), comment=False))
     exit_ms = 0
-    if with_trans and tr1 and str(trans1 or "").strip():
-        events.extend(template_core._translation_source_from_rows([row], speed))
-        exit_ms = (len(str(trans1).strip())
+    if with_trans and tr1:
+        events.extend(template_core._translation_source_from_rows(converted, speed))
+        tail_trans = str(converted[-1].get("translation") or "").strip()
+        exit_ms = (len(tail_trans)
                    * template_core._translation_k_cs(speed) * 10)
-    total = main_end + exit_ms
+    total = int(converted[-1]["end"]) + exit_ms
     return {"events": events, "window_start": 0, "window_end": total,
             "doc_end": total}
 
@@ -589,6 +602,7 @@ class _LayoutPreviewCanvas(QWidget):
     """16:9 预览画布。"""
 
     playbackFailed = Signal(str)
+    playbackPausedChanged = Signal(bool)
     clicked = Signal()
     doubleClicked = Signal()
 
@@ -599,6 +613,10 @@ class _LayoutPreviewCanvas(QWidget):
         self._video_path = ""
         self._player = None
         self._sink = None
+        self._user_paused = False
+        self._loop_restart_pending = False
+        self._pending_seek_pos: int | None = None
+        self._pending_restore_paused = False
         if compact:
             self.setMinimumSize(400, 240)
             self.setFixedHeight(260)
@@ -612,15 +630,35 @@ class _LayoutPreviewCanvas(QWidget):
         self._player.setVideoOutput(self._sink)
         self._sink.videoFrameChanged.connect(self._on_video_frame)
         self._player.errorOccurred.connect(self._on_player_error)
+        self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+        self._player.playbackStateChanged.connect(self._on_playback_state_changed)
         self._player.setLoops(QMediaPlayer.Infinite)
 
     def set_styles(self, styles: list[dict]) -> None:
         self._styles = list(styles or [])
         self.update()
 
-    def set_video(self, path: str | Path) -> None:
+    def is_paused(self) -> bool:
+        return bool(self._user_paused)
+
+    def set_video(self, path: str | Path, *, preserve_position: bool = False) -> None:
+        was_playing_same_session = (
+            preserve_position and self._player is not None and bool(self._video_path)
+        )
+        if was_playing_same_session:
+            try:
+                self._pending_seek_pos = max(0, int(self._player.position()))
+            except (TypeError, RuntimeError):
+                self._pending_seek_pos = 0
+            self._pending_restore_paused = bool(self._user_paused)
+        else:
+            self._pending_seek_pos = None
+            self._pending_restore_paused = False
+            self._user_paused = False
         self._video_path = str(path)
-        self._image = None
+        if not was_playing_same_session:
+            self._image = None
+        self._loop_restart_pending = False
         if self._player is None and _HAS_MULTIMEDIA:
             self._init_player()
         if self._player is None:
@@ -630,32 +668,91 @@ class _LayoutPreviewCanvas(QWidget):
         self._player.stop()
         self._player.setSource(QUrl.fromLocalFile(self._video_path))
         self._player.setLoops(QMediaPlayer.Infinite)
-        self._player.play()
+        if was_playing_same_session:
+            self._user_paused = self._pending_restore_paused
+            if not self._pending_restore_paused:
+                self._player.play()
+        else:
+            self._player.play()
+            self.playbackPausedChanged.emit(False)
         self.update()
 
     def clear_video(self) -> None:
         self._video_path = ""
         self._image = None
+        self._user_paused = False
+        self._loop_restart_pending = False
+        self._pending_seek_pos = None
+        self._pending_restore_paused = False
         if self._player is not None:
             self._player.stop()
             self._player.setSource(QUrl())
+        self.playbackPausedChanged.emit(False)
         self.update()
 
     def stop_playback(self) -> None:
+        self._user_paused = True
         if self._player is not None:
             self._player.pause()
+        self.playbackPausedChanged.emit(True)
 
     def resume_playback(self) -> None:
+        self._user_paused = False
         if self._player is not None and self._video_path:
             self._player.play()
+        self.playbackPausedChanged.emit(False)
 
     def toggle_playback(self) -> None:
         if self._player is None or not self._video_path:
             return
         if self._player.playbackState() == QMediaPlayer.PlayingState:
+            self._user_paused = True
             self._player.pause()
+            self.playbackPausedChanged.emit(True)
         else:
+            self._user_paused = False
             self._player.play()
+            self.playbackPausedChanged.emit(False)
+
+    def _schedule_loop_restart(self) -> None:
+        if (self._loop_restart_pending or self._user_paused
+                or not self._video_path or self._player is None):
+            return
+        self._loop_restart_pending = True
+        QTimer.singleShot(0, self._restart_loop)
+
+    def _restart_loop(self) -> None:
+        self._loop_restart_pending = False
+        if self._player is None or self._user_paused or not self._video_path:
+            return
+        self._player.setPosition(0)
+        self._player.play()
+
+    def _on_media_status_changed(self, status) -> None:
+        if QMediaPlayer is None:
+            return
+        if (self._pending_seek_pos is not None
+                and self._player is not None
+                and status in (QMediaPlayer.MediaStatus.LoadedMedia,
+                               QMediaPlayer.MediaStatus.BufferedMedia)):
+            pos = self._pending_seek_pos
+            restore_paused = self._pending_restore_paused
+            self._pending_seek_pos = None
+            self._player.setPosition(pos)
+            if restore_paused:
+                self._player.pause()
+            else:
+                self._player.play()
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._schedule_loop_restart()
+
+    def _on_playback_state_changed(self, state) -> None:
+        if (QMediaPlayer is not None
+                and self._player is not None
+                and state == QMediaPlayer.PlaybackState.StoppedState
+                and self._player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia):
+            self._schedule_loop_restart()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.LeftButton:
@@ -872,9 +969,10 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         base_grid.addWidget(self.name2_edit, 0, 3)
 
         fonts = sorted(set(QFontDatabase.families()))
-        def_main_font = str((self._base_main or {}).get("Fontname") or "Zen Maru Gothic Black")
+        default_main_font, default_trans_font = style_lib.resolve_default_fonts()
+        def_main_font = str((self._base_main or {}).get("Fontname") or default_main_font)
         def_main_size = _to_int((self._base_main or {}).get("Fontsize"), 100)
-        def_trans_font = str((self._base_trans or {}).get("Fontname") or "Maruko Gothic CJKsc Medium")
+        def_trans_font = str((self._base_trans or {}).get("Fontname") or default_trans_font)
         def_trans_size = _to_int((self._base_trans or {}).get("Fontsize"), 62)
 
         self.font_main_combo = self._make_font_combo(fonts, def_main_font)
@@ -952,12 +1050,12 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         nt_grid.setVerticalSpacing(10)
         self.size_main_nt_spin = MiuixSpinBox()
         self.size_main_nt_spin.setRange(12, 240)
-        self.size_main_nt_spin.setValue(max(def_main_size, 110))
+        self.size_main_nt_spin.setValue(max(def_main_size, 125))
         self.size_main_nt_spin.setSuffix(" pt")
         self.mv1_nt_spin = MiuixSpinBox()
         self.mv1_nt_spin.setRange(0, 1000)
         self.mv1_nt_spin.setSingleStep(5)
-        self.mv1_nt_spin.setValue(190)
+        self.mv1_nt_spin.setValue(220)
         self.lbl_mv2_nt = QLabel("第2行离底")
         self.mv2_nt_spin = MiuixSpinBox()
         self.mv2_nt_spin.setRange(0, 1000)
@@ -1129,7 +1227,12 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         n1 = main_names[0] if len(main_names) >= 1 else "K1"
         n2 = main_names[1] if len(main_names) >= 2 else (f"{n1}_2")
-        own_names = set(main_names) | set(nt_names) | {f"{s}翻译" for s in main_names}
+        own_names = (
+            set(main_names)
+            | set(nt_names)
+            | {f"{s}无翻译" for s in main_names}
+            | {f"{s}翻译" for s in main_names}
+        )
         self._existing -= own_names
 
         self.name1_edit.setText(n1)
@@ -1143,7 +1246,8 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         tr2 = smap.get(f"{n2}翻译")
 
         if st1:
-            self.font_main_combo.setCurrentText(str(st1.get("Fontname") or "Zen Maru Gothic Black"))
+            fb_main, _fb_trans = style_lib.resolve_default_fonts()
+            self.font_main_combo.setCurrentText(str(st1.get("Fontname") or fb_main))
             self.size_main_spin.setValue(_to_int(st1.get("Fontsize"), 100))
             self.mv1_spin.setValue(_to_int(st1.get("MarginV"), 285))
             ml = _to_int(st1.get("MarginL"), 340)
@@ -1159,11 +1263,11 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
             self.mv2_spin.setValue(_to_int(st2.get("MarginV"), 40))
 
         if nt1:
-            self.size_main_nt_spin.setValue(_to_int(nt1.get("Fontsize"), 110))
-            self.mv1_nt_spin.setValue(_to_int(nt1.get("MarginV"), 190))
+            self.size_main_nt_spin.setValue(_to_int(nt1.get("Fontsize"), 125))
+            self.mv1_nt_spin.setValue(_to_int(nt1.get("MarginV"), 220))
         elif st1:
-            self.size_main_nt_spin.setValue(_to_int(st1.get("Fontsize"), 110))
-            self.mv1_nt_spin.setValue(_to_int(st1.get("MarginV"), 190))
+            self.size_main_nt_spin.setValue(_to_int(st1.get("Fontsize"), 125))
+            self.mv1_nt_spin.setValue(_to_int(st1.get("MarginV"), 220))
         if nt2:
             self.mv2_nt_spin.setValue(_to_int(nt2.get("MarginV"), 40))
         elif st2:
@@ -1171,7 +1275,8 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
 
         has_trans_set = bool(tr1 or tr2 or nt1 or nt2)
         if tr1:
-            self.font_trans_combo.setCurrentText(str(tr1.get("Fontname") or "Maruko Gothic CJKsc Medium"))
+            _fb_main, fb_trans = style_lib.resolve_default_fonts()
+            self.font_trans_combo.setCurrentText(str(tr1.get("Fontname") or fb_trans))
             self.size_trans_spin.setValue(_to_int(tr1.get("Fontsize"), 62))
             self.mv1_trans_spin.setValue(_to_int(tr1.get("MarginV"), 230))
         if tr2:
@@ -1581,8 +1686,13 @@ class StyleCreatorDialog(dialogs.MiuixDialog):
         self._result_styles = self._build_draft_styles()
         conflicts = [st["Name"] for st in self._result_styles if st["Name"] in self._existing]
         if conflicts:
-            dialogs.show_warning(self, "新建样式", "以下样式已存在：" + "、".join(conflicts))
-            return
+            ok = dialogs.ask_confirm(
+                self, "覆盖已有样式",
+                "以下样式已存在：" + "、".join(conflicts) + "\n\n是否覆盖？",
+                ok_text="覆盖", cancel_text="取消",
+            )
+            if not ok:
+                return
         self._stop_preview_worker()
         self.accept()
 

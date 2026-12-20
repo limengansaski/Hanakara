@@ -58,10 +58,10 @@ class _PreviewCanvas(_LayoutPreviewCanvas):
         if wanted != self.height():
             self.setFixedHeight(wanted)
 
-    def set_video(self, path) -> None:
+    def set_video(self, path, *, preserve_position: bool = False) -> None:
         self._message = ""
         self._busy = False
-        super().set_video(path)
+        super().set_video(path, preserve_position=preserve_position)
 
     def clear_preview(self, message: str = "") -> None:
         self.clear_video()
@@ -141,7 +141,7 @@ class _PreviewCanvas(_LayoutPreviewCanvas):
 
 
 class _PreviewWorker(QThread):
-    rendered = Signal(int, str, str)  # seq, path, error
+    rendered = Signal(int, object, str)  # seq, path_or_videos_dict, error
 
     def __init__(self, seq: int, style: dict, show_translation: bool,
                  multi_singer: bool, background: str, preview_texts: dict,
@@ -174,15 +174,17 @@ class _PreviewWorker(QThread):
 
     def run(self):  # noqa: D401
         try:
-            result = template_preview.render_animation(
-                self.workdir, self.style,
+            result = template_preview.render_karaoke_demo(
+                self.workdir,
+                template_style=self.style,
                 show_translation=self.show_translation,
                 multi_singer=self.multi_singer,
                 background=self.background,
+                backgrounds=list(template_preview.PREVIEW_BACKGROUNDS.keys()),
                 preview_texts=self.preview_texts,
                 cancelled=self.is_cancelled,
                 proc_lock=self._proc_lock, procs=self._procs)
-            self.rendered.emit(self.seq, str(result["video"]), "")
+            self.rendered.emit(self.seq, dict(result.get("videos") or {}), "")
         except Exception as exc:  # noqa: BLE001
             self.rendered.emit(self.seq, "", "" if self.is_cancelled() else str(exc))
 
@@ -239,6 +241,8 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         self._preview_seq = 0
         self._closed = False
         self._active_preview_path: Path | None = None
+        self._preview_videos: dict[str, str] = {}
+        self._preview_zoomed = False
 
         self._params = template_params.normalize_params(initial)
         self._preview_timer = QTimer(self)
@@ -615,25 +619,37 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         top.addWidget(self.bg_seg)
         col.addLayout(top)
 
-        options = QHBoxLayout()
+        self.preview_canvas = _PreviewCanvas()
+        self.preview_label = self.preview_canvas  # 兼容旧内部名字
+        self.preview_canvas.setToolTip("双击放大 / 再次双击或按 Esc 恢复")
+        self.preview_canvas.doubleClicked.connect(self._toggle_preview_zoom)
+        self.preview_canvas.playbackPausedChanged.connect(self._sync_play_pause_button)
+        col.addWidget(self.preview_canvas)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(10)
+        self.btn_play_pause = button("暂停", "Secondary")
+        self.btn_play_pause.setFixedHeight(30)
+        self.btn_play_pause.clicked.connect(self.preview_canvas.toggle_playback)
+        controls.addWidget(self.btn_play_pause)
         self.chk_translation = MiuixCheckBox("显示翻译行")
         self.chk_translation.setChecked(True)
         self.chk_translation.toggled.connect(lambda _v: self._schedule_preview())
-        options.addWidget(self.chk_translation)
+        controls.addWidget(self.chk_translation)
         self.chk_multi_singer = MiuixCheckBox("多歌手渐变色")
         self.chk_multi_singer.setChecked(True)
         self.chk_multi_singer.toggled.connect(lambda _v: self._schedule_preview())
-        options.addWidget(self.chk_multi_singer)
-        options.addStretch(1)
-        col.addLayout(options)
+        controls.addWidget(self.chk_multi_singer)
+        controls.addStretch(1)
+        col.addLayout(controls)
 
-        self.preview_canvas = _PreviewCanvas()
-        self.preview_label = self.preview_canvas  # 兼容旧内部名字
-        col.addWidget(self.preview_canvas)
-
+        self._preview_texts_box = QWidget()
+        texts_lay = QVBoxLayout(self._preview_texts_box)
+        texts_lay.setContentsMargins(0, 2, 0, 0)
+        texts_lay.setSpacing(4)
         text_title = QLabel("预览文本")
         text_title.setStyleSheet("font-weight:700; color:#1E2430;")
-        col.addWidget(text_title)
+        texts_lay.addWidget(text_title)
         text_grid = QGridLayout()
         text_grid.setContentsMargins(0, 0, 0, 0)
         text_grid.setHorizontalSpacing(8)
@@ -654,17 +670,47 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
             text_grid.addWidget(lbl, idx, 0, Qt.AlignVCenter)
             text_grid.addWidget(edit, idx, 1)
         text_grid.setColumnStretch(1, 1)
-        col.addLayout(text_grid)
+        texts_lay.addLayout(text_grid)
+        col.addWidget(self._preview_texts_box)
         col.addStretch(1)
         scroll.setWidget(panel)
         return scroll
+
+    def _sync_play_pause_button(self, paused: bool) -> None:
+        if hasattr(self, "btn_play_pause"):
+            self.btn_play_pause.setText("继续" if paused else "暂停")
+
+    def _set_preview_zoomed(self, zoomed: bool) -> None:
+        zoomed = bool(zoomed)
+        self._preview_zoomed = zoomed
+        self.page_seg.setVisible(not zoomed)
+        self.page_stack.setVisible(not zoomed)
+        self._preview_texts_box.setVisible(not zoomed)
+        self.btn_defaults.setVisible(not zoomed)
+
+    def _toggle_preview_zoom(self) -> None:
+        self._set_preview_zoomed(not self._preview_zoomed)
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() == Qt.Key_Escape and self._preview_zoomed:
+            self._set_preview_zoomed(False)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _on_preview_background_changed(self, text: str) -> None:
         hex_color = template_preview.PREVIEW_BACKGROUNDS.get(
             text, template_preview.PREVIEW_BACKGROUNDS[template_preview.PREVIEW_BACKGROUND_DEFAULT])
         if hasattr(self, "preview_canvas"):
             self.preview_canvas.set_background("#" + hex_color)
-        self._schedule_preview()
+        cached = self._preview_videos.get(text)
+        if cached and Path(cached).is_file():
+            video = Path(cached)
+            self.preview_canvas.set_video(video, preserve_position=True)
+            self._active_preview_path = video
+            self.preview_canvas.set_busy(False)
+            return
+        self._schedule_preview(immediate=True)
 
     # ------------------------------------------------------------ 取/写值
     def _collect(self) -> dict:
@@ -756,6 +802,7 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
     def _request_preview(self) -> None:
         if self._closed:
             return
+        self._preview_videos = {}
         self._preview_seq += 1
         seq = self._preview_seq
         self._pending_preview = (
@@ -790,11 +837,12 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
     def _clear_active_preview(self) -> None:
         old = self._active_preview_path
         self._active_preview_path = None
+        self._preview_videos = {}
         if old is not None:
             self.preview_canvas.clear_video()
             _remove_preview_dir(old.parent)
 
-    def _on_preview_rendered(self, seq: int, path: str, error: str) -> None:
+    def _on_preview_rendered(self, seq: int, payload, error: str) -> None:
         if self._closed:
             return
         worker = self._preview_worker
@@ -804,6 +852,13 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
         if worker.isRunning():
             worker.wait(1000)
         workdir = Path(worker.workdir)
+        videos_map: dict[str, str] = {}
+        if isinstance(payload, dict):
+            videos_map = {str(k): str(v) for k, v in payload.items() if v}
+            current_bg = str(self.bg_seg.current())
+            path = videos_map.get(current_bg) or next(iter(videos_map.values()), "")
+        else:
+            path = str(payload or "")
         if seq == self._preview_seq:
             if error:
                 self._clear_active_preview()
@@ -819,10 +874,11 @@ class TemplateStyleDialog(dialogs.MiuixDialog):
                 video = Path(path)
                 if video.is_file():
                     old = self._active_preview_path
+                    self._preview_videos = videos_map or {str(self.bg_seg.current()): str(video)}
                     self.preview_canvas.set_video(video)
                     self._active_preview_path = video
                     self.preview_canvas.set_busy(False)
-                    if old is not None and old != video:
+                    if old is not None and old.parent != video.parent:
                         _remove_preview_dir(old.parent)
                 else:
                     self._clear_active_preview()
