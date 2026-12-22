@@ -628,19 +628,19 @@ def _strip_translation_line(raw: str) -> str:
 
 
 def translation_line_count(project: dict) -> int:
-    """工程歌词翻译轨里的有效行数，不改变任何状态。"""
+    """工程歌词翻译轨里的有效行数，与 _translation_map 共用同一套行过滤规则。"""
     pages = (project or {}).get("lyrics", {}).get("pages") or []
     total = 0
     for page in pages:
-        trans = str(page.get("translation") or "").splitlines()
-        orig = str(page.get("original") or "").splitlines()
-        if orig:
-            for i, line in enumerate(orig):
-                if line.strip() and i < len(trans) and \
-                        _strip_translation_line(trans[i]):
-                    total += 1
-        else:
-            total += sum(1 for line in trans if _strip_translation_line(line))
+        orig_raw = str(page.get("original") or "")
+        trans_raw = str(page.get("translation") or "")
+        if orig_raw.splitlines():
+            pairs = alignment.extract_effective_lines(orig_raw, trans_raw)
+            if pairs:
+                total += sum(1 for _o, t in pairs if _strip_translation_line(t))
+                continue
+        total += sum(1 for line in trans_raw.splitlines()
+                     if _strip_translation_line(line))
     return total
 
 
@@ -658,16 +658,15 @@ def _translation_map(project: dict, artifact: dict) -> dict[tuple[int, int], str
             source = lyrics_pages[page_index]
         if source is None:
             continue
-        orig_lines = str(source.get("original") or "").splitlines()
-        trans_lines = str(source.get("translation") or "").splitlines()
         candidates: list[str] = []
-        if orig_lines:
-            for line_index, original in enumerate(orig_lines):
-                if not original.strip():
-                    continue
-                text = trans_lines[line_index] if line_index < len(trans_lines) else ""
+        if str(source.get("original") or "").splitlines():
+            for _orig, text in alignment.extract_effective_lines(
+                str(source.get("original") or ""),
+                str(source.get("translation") or ""),
+            ):
                 candidates.append(_strip_translation_line(text))
         if not candidates:
+            trans_lines = str(source.get("translation") or "").splitlines()
             candidates = [_strip_translation_line(line)
                           for line in trans_lines if line.strip()]
         art_lines = art_page.get("lines") or []

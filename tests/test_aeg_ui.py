@@ -952,7 +952,7 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertIn("(1000,1000,0)薄紅が降った跡", panel.orig_preview.toPlainText())
                 self.assertNotIn('"t":0', panel.orig_preview.toPlainText())
                 self.assertTrue(panel.btn_import_cur.isEnabled())
-                self.assertTrue(panel.btn_import_new.isEnabled())
+                self.assertFalse(hasattr(panel, "btn_import_new"))
 
                 # 写入当前页 → 自动写回本地原词/翻译文本框并切回「本地」，并高亮逐字句
                 panel._accept_import("current")
@@ -965,14 +965,6 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertEqual(editor.verbatim_chip.text(), "逐字 2 行")
                 self.assertEqual(len(editor.original_editor.extraSelections()), 2)
                 self.assertIn("淡红飘落的痕迹", editor.combined_editor.toPlainText())
-
-                # 也支持新建页写入
-                panel._accept_import("new")
-                self.assertEqual(len(editor.pages), 2)
-                self.assertEqual(editor.pages[1]["name"], suggested)
-                self.assertEqual(editor.pages[1]["original"], orig)
-                self.assertEqual(editor.pages[1]["translation"], trans)
-                self.assertEqual(len(editor.pages_data()[1]["verbatim"]), 2)
 
                 # 原词框粘贴混合逐字歌词弹出转换确认；翻译框不触发逐字转换
                 from ui import dialogs
@@ -988,7 +980,7 @@ class StyleAndColorUITests(unittest.TestCase):
                     editor.original_editor.toPlainText(),
                     "[00:03.00]薄紅\n[00:05.00]普通句",
                 )
-                self.assertEqual(len(editor.pages_data()[1]["verbatim"]), 1)
+                self.assertEqual(len(editor.pages_data()[0]["verbatim"]), 1)
                 self.assertEqual(len(editor.original_editor.extraSelections()), 1)
 
                 # ③ 自动打轴页面检测逐字轴并可一键采用跳过声学打轴
@@ -1786,11 +1778,13 @@ class StyleAndColorUITests(unittest.TestCase):
                 self.assertTrue(rp_page.tracks["inst"]["keep"].isChecked())
                 rp_page.close()
 
+                from ui.lyric_table import LyricLinesTable
                 timing_page = TimingPage()
+                self.assertIsInstance(timing_page.table, LyricLinesTable)
                 t_hdr = timing_page.table.horizontalHeader()
-                for col in range(3):
+                for col in range(4):
                     self.assertEqual(t_hdr.sectionResizeMode(col), QHeaderView.ResizeToContents)
-                self.assertEqual(t_hdr.sectionResizeMode(3), QHeaderView.Stretch)
+                self.assertEqual(t_hdr.sectionResizeMode(4), QHeaderView.Stretch)
                 timing_page.close()
                 tp.close()
 
@@ -1817,7 +1811,7 @@ class MenuThemeUITests(unittest.TestCase):
             "background-color: #FFFFFF;",
             "background-color: #EEF4FF;",
             "color: #A6ABB5;",
-            "padding: 7px 16px;",
+            "padding: 4px 14px;",
             "QMenu::icon",
             "__MENU_CHECK__",
         ):
@@ -1912,26 +1906,46 @@ class MenuThemeUITests(unittest.TestCase):
         finally:
             menu.deleteLater()
 
-    def test_menu_rounded_mask_clips_bottom_right_corner(self) -> None:
-        from PySide6.QtCore import QEvent, QPoint, QSize
-        from PySide6.QtGui import QResizeEvent
+    def test_menu_uses_antialiased_alpha_without_jagged_mask(self) -> None:
         from PySide6.QtWidgets import QMenu
         from ui import theme
 
-        menu = QMenu()
-        menu.addAction("复制")
-        menu.addAction("粘贴")
+        theme.apply_theme(self.app)
         filt = theme._MenuPolishFilter(self.app)
+        self.app.installEventFilter(filt)
+        menu = QMenu()
         try:
-            menu.resize(160, 96)
-            filt.eventFilter(menu, QResizeEvent(QSize(160, 96), QSize(0, 0)))
-            mask = menu.mask()
-            self.assertFalse(mask.isEmpty())
-            self.assertTrue(mask.contains(QPoint(80, 48)))
-            self.assertFalse(mask.contains(QPoint(159, 95)))
-            self.assertFalse(mask.contains(QPoint(0, 0)))
+            menu.addAction("删除项目")
+            sub = menu.addMenu("子菜单")
+            sub.addAction("复制")
+            # ActionAdded 时即应提前完成透明分层属性与 Fusion 基础样式准备，
+            # 避免 Windows 11 先建非透明 HWND 或由 QWindows11Style 画出右下角黑影
+            self.assertTrue(menu.testAttribute(Qt.WA_TranslucentBackground))
+            self.assertTrue(bool(menu.property("_kara_fusion_style_applied")))
+            self.assertFalse(menu.autoFillBackground())
+            theme.prepare_menu(menu)
+            self.assertTrue(bool(sub.property("_kara_fusion_style_applied")))
+            self.assertTrue(sub.testAttribute(Qt.WA_TranslucentBackground))
+            menu.show()
+            self.app.processEvents()
+            self.assertTrue(menu.mask().isEmpty())
+            img = menu.grab().toImage()
+            w, h = img.width(), img.height()
+            for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+                self.assertEqual(img.pixelColor(x, y).alpha(), 0, f"角点 ({x},{y}) 应完全透明")
+            self.assertEqual(img.pixelColor(w // 2, h // 2).alpha(), 255)
+            for label, xs, ys in (
+                ("TL", range(0, 6), range(0, 6)),
+                ("TR", range(w - 6, w), range(0, 6)),
+                ("BL", range(0, 6), range(h - 6, h)),
+                ("BR", range(w - 6, w), range(h - 6, h)),
+            ):
+                aa = sum(1 for y in ys for x in xs if 0 < img.pixelColor(x, y).alpha() < 255)
+                self.assertGreater(aa, 0, f"{label} 圆角缺少抗锯齿半透明过渡像素")
         finally:
+            menu.close()
             menu.deleteLater()
+            self.app.removeEventFilter(filt)
 
     def test_menu_filter_covers_standard_text_context_menus(self) -> None:
         from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
@@ -1951,6 +1965,622 @@ class MenuThemeUITests(unittest.TestCase):
                 widget.deleteLater()
         finally:
             self.app.removeEventFilter(filt)
+
+
+class QuickGroupingUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _app()
+
+    def test_lyric_editor_hides_tab_track_for_single_page_and_shows_for_multi(self) -> None:
+        from ui.lyric_editor import LyricEditorPage
+
+        page = LyricEditorPage()
+        try:
+            page.set_pages([{"name": "主词", "original": "A", "translation": "译A", "combined": ""}])
+            self.assertFalse(hasattr(page, "new_page_button"))
+            self.assertFalse(hasattr(page, "sampleRequested"))
+            self.assertTrue(page.tab_track.isHidden())
+
+            page.set_pages([
+                {"name": "主词", "original": "A", "translation": "译A", "combined": ""},
+                {"name": "对唱", "original": "B", "translation": "译B", "combined": ""},
+            ])
+            self.assertFalse(page.tab_track.isHidden())
+            self.assertEqual(page.tabs.count(), 2)
+        finally:
+            page.deleteLater()
+
+    def test_timing_editor_checkbox_move_lines_to_group(self) -> None:
+        from ui.timing_editor import TimingPage
+
+        page = TimingPage()
+        signals: list[bool] = []
+        page.groupsChanged.connect(lambda: signals.append(True))
+        try:
+            project = {
+                "id": "t_grp",
+                "meta": {"title": "Test"},
+                "lyrics": {
+                    "raw": "[00:01.00]A\n[00:05.00]B",
+                    "pages": [{"name": "主词", "original": "[00:01.00]A\n[00:05.00]B",
+                               "translation": "译A\n译B", "combined": ""}],
+                },
+                "artifacts": {
+                    "align": {
+                        "pages": [{
+                            "name": "主词",
+                            "lines": [
+                                {"start": 1000, "end": 3000, "text": "A", "plain": "A",
+                                 "units": [{"base": "A", "furi": "", "dur": 200}]},
+                                {"start": 5000, "end": 7000, "text": "B", "plain": "B",
+                                 "units": [{"base": "B", "furi": "", "dur": 200}]},
+                            ],
+                        }],
+                    },
+                },
+            }
+            page.project = project
+            page.artifact = project["artifacts"]["align"]
+            page.page_index = 0
+            page._rebuild_tabs()
+            page._fill_table()
+            from ui.lyric_table import LyricLinesTable
+            self.assertIsInstance(page.table, LyricLinesTable)
+            self.assertEqual(page.table.columnCount(), 5)
+            page.table.toggle_row(1)
+            self.assertEqual(page.table.horizontalHeader()._state, 2)
+            self.assertEqual(page._checked_table_rows(), [1])
+            self.assertEqual(page._selected_row_indices(), [1])
+            page._move_lines_to_group([1], "和声")
+            self.assertEqual(len(signals), 1)
+            self.assertEqual([p["name"] for p in page.artifact["pages"]], ["主词", "和声"])
+            self.assertEqual([l["plain"] for l in page.artifact["pages"][0]["lines"]], ["A"])
+            self.assertEqual([l["plain"] for l in page.artifact["pages"][1]["lines"]], ["B"])
+            # 移空非主词分组「和声」时自动清理该分组并钳制 page_index
+            page.page_index = 1
+            page._move_lines_to_group([0], "主词")
+            self.assertEqual(len(signals), 2)
+            self.assertEqual(page.page_index, 0)
+            self.assertEqual([p["name"] for p in page.artifact["pages"]], ["主词"])
+            self.assertEqual([l["plain"] for l in page.artifact["pages"][0]["lines"]], ["A", "B"])
+        finally:
+            page.deleteLater()
+
+    def test_main_window_groups_changed_undo_and_edit_guards(self) -> None:
+        from core import alignment, projects, settings
+        from ui.main_window import MainWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            win = None
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root), \
+                    mock.patch("ui.main_window.shutil.which", return_value="ffmpeg"):
+                try:
+                    win = MainWindow()
+                    p = projects.create("SyncTest", "Artist", {"path": ""})
+                    p["lyrics"]["raw"] = "[00:01.00]A\n[00:05.00]B"
+                    p["lyrics"]["pages"] = [{
+                        "name": "主词",
+                        "original": "[00:01.00]A\n[00:05.00]B",
+                        "translation": "译A\n译B",
+                        "combined": "",
+                    }]
+                    p["artifacts"]["align"] = {
+                        "pages": [{
+                            "name": "主词",
+                            "lines": [
+                                {"start": 1000, "end": 3000, "text": "A", "plain": "A",
+                                 "units": [{"base": "A", "furi": "", "dur": 200}]},
+                                {"start": 5000, "end": 7000, "text": "B", "plain": "B",
+                                 "units": [{"base": "B", "furi": "", "dur": 200}]},
+                            ],
+                        }],
+                    }
+                    p["stages"]["sub"]["status"] = "done"
+                    projects.save(p)
+                    win._open_project(p["id"])
+
+                    # ④/⑤ 快速分组后应落盘、标 stale 并支持全局 Ctrl+Z 撤销
+                    win.show_step("align")
+                    alignment.move_lines_to_group(win.project, 0, [1], "和声")
+                    win._on_groups_changed()
+                    reloaded = projects.load(p["id"])
+                    self.assertEqual(
+                        [pg["name"] for pg in reloaded["lyrics"]["pages"]], ["主词", "和声"])
+                    self.assertEqual(reloaded["stages"]["sub"]["status"], "stale")
+                    self.assertEqual(len(win._undo_stack), 1)
+                    self.assertEqual(win._undo_stack[-1]["label"], "快速分组")
+
+                    # 非编辑状态下 _commit_text 不得用旧 edit_page 覆盖分组页
+                    win._edit_pages_dirty = False
+                    win.edit_page.pages = [{"name": "主词", "original": "STALE", "translation": "", "combined": ""}]
+                    win._commit_text()
+                    self.assertEqual(
+                        [pg["name"] for pg in win.project["lyrics"]["pages"]], ["主词", "和声"])
+
+                    # 全局撤销恢复到分组前
+                    win._edit_undo()
+                    self.assertEqual(
+                        [pg["name"] for pg in win.project["lyrics"]["pages"]], ["主词"])
+
+                    # 离开 ① 时自动冲刷未落盘防抖修改
+                    win.show_step("edit")
+                    win.edit_page.set_text("[00:01.00]NEW")
+                    self.assertTrue(win._timer.isActive() or win._edit_pages_dirty)
+                    win.show_step("reading")
+                    self.assertEqual(win.project["lyrics"]["raw"], "[00:01.00]NEW")
+                    self.assertEqual(win.reading_page.pages[0]["source"], "[00:01.00]NEW")
+                finally:
+                    if win is not None:
+                        win._stop_edit_timers()
+                        win.close()
+                        win.deleteLater()
+
+    def test_template_page_context_menu_and_move_lines_to_group(self) -> None:
+        from PySide6.QtWidgets import QMenu
+        from core import projects, settings
+        from ui.template_page import TemplatePage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            page = None
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root):
+                try:
+                    page = TemplatePage()
+                    signals: list[bool] = []
+                    page.groupsChanged.connect(lambda: signals.append(True))
+                    p = projects.create("TplGrp", "Artist", {"path": ""})
+                    p["lyrics"]["raw"] = "[00:01.00]A\n[00:05.00]B"
+                    p["lyrics"]["pages"] = [{
+                        "name": "主词",
+                        "original": "[00:01.00]A\n[00:05.00]B",
+                        "translation": "译A\n译B",
+                        "combined": "",
+                    }]
+                    p["artifacts"]["align"] = {
+                        "pages": [{
+                            "name": "主词",
+                            "lines": [
+                                {"start": 1000, "end": 3000, "text": "A", "plain": "A",
+                                 "units": [{"base": "A", "furi": "", "dur": 200}]},
+                                {"start": 5000, "end": 7000, "text": "B", "plain": "B",
+                                 "units": [{"base": "B", "furi": "", "dur": 200}]},
+                            ],
+                        }],
+                    }
+                    projects.save(p)
+                    page.set_project(p)
+
+                    menu = QMenu()
+                    targets, act_new = page._populate_move_group_menu(menu)
+                    self.assertEqual(targets, [])
+                    self.assertEqual(act_new.text(), "＋ 新建分组…")
+                    menu.deleteLater()
+
+                    page._set_current_row(1)
+
+                    class _NoBlockMenu(QMenu):
+                        def exec(self, *args, **kwargs):
+                            return None
+
+                    with mock.patch("ui.template_page.QMenu", _NoBlockMenu):
+                        page._show_annotation_menu(page.mapToGlobal(page.rect().center()), source="table")
+
+                    page._move_lines_to_group([1], "和声")
+                    self.assertEqual(len(signals), 1)
+                    self.assertEqual([t["name"] for t in page._tracks], ["主词", "和声"])
+
+                    page._current_track = 1
+                    menu2 = QMenu()
+                    targets2, _ = page._populate_move_group_menu(menu2)
+                    self.assertEqual([n for _act, n in targets2], ["主词"])
+                    menu2.deleteLater()
+
+                    page._move_lines_to_group([0], "主词")
+                    self.assertEqual(len(signals), 2)
+                    self.assertEqual(page._current_track, 0)
+                    self.assertEqual([t["name"] for t in page._tracks], ["主词"])
+                finally:
+                    if page is not None:
+                        page.shutdown()
+                        page.deleteLater()
+
+    def test_shared_lyric_lines_table_select_all_and_update_preserves_checks(self) -> None:
+        from core.assfile import format_time
+        from ui.lyric_table import LyricLinesTable
+
+        for show_actor, expected_cols in ((False, 5), (True, 6)):
+            tbl = LyricLinesTable(show_actor=show_actor)
+            try:
+                self.assertEqual(tbl.columnCount(), expected_cols)
+                tbl.set_rows(
+                    [
+                        {"start": 1000, "end": 2500, "text": "Line 1", "actor": "甲"},
+                        {"start": 3000, "end": 5000, "text": "Line 2", "actor": ""},
+                    ],
+                    format_time=format_time,
+                )
+                hdr = tbl.horizontalHeader()
+                self.assertEqual(hdr._state, 0)
+                # 点击表头第 0 列全选 -> 再点一次清空
+                tbl._on_header_section_clicked(0)
+                self.assertEqual(hdr._state, 1)
+                self.assertEqual(tbl.checked_rows(), [0, 1])
+                tbl._on_header_section_clicked(0)
+                self.assertEqual(hdr._state, 0)
+                self.assertEqual(tbl.checked_rows(), [])
+                # 勾选单行进入半选态，局部更新内容不应丢失勾选状态
+                tbl.toggle_row(1)
+                self.assertEqual(hdr._state, 2)
+                self.assertEqual(tbl.checked_rows(), [1])
+                tbl.update_row(1, start=3500, end=5500, text="Updated",
+                               actor="乙" if show_actor else None,
+                               format_time=format_time)
+                self.assertEqual(tbl.checked_rows(), [1])
+                text_col = 5 if show_actor else 4
+                self.assertEqual(tbl.item(1, text_col).text(), "Updated")
+                self.assertEqual(tbl.item(1, 2).text(), format_time(3500))
+                if show_actor:
+                    self.assertEqual(tbl.item(1, 4).text(), "乙")
+
+                # 切换页/显示与可见态重新 set_rows 时，文本列必须立刻撑满视口宽度
+                tbl.resize(620, 260)
+                tbl.show()
+                self.app.processEvents()
+                total_w = sum(tbl.columnWidth(c) for c in range(tbl.columnCount()))
+                self.assertEqual(total_w, tbl.viewport().width())
+                tbl.set_rows([{"start": 1000, "end": 2500, "text": "Short"}], format_time=format_time)
+                self.app.processEvents()
+                total_w2 = sum(tbl.columnWidth(c) for c in range(tbl.columnCount()))
+                self.assertEqual(total_w2, tbl.viewport().width())
+            finally:
+                tbl.close()
+                tbl.deleteLater()
+
+    def test_lyric_table_playback_yellow_and_overlap_red(self) -> None:
+        from core.assfile import format_time
+        from ui import theme
+        from ui.lyric_table import (
+            CHECKED_BG, CURRENT_BG, CURRENT_BORDER, LyricLinesTable,
+            OVERLAP_TEXT_COLOR, PLAYING_BG, TEXT_COLOR,
+        )
+
+        theme.apply_theme(self.app)
+        for show_actor, text_col in ((False, 4), (True, 5)):
+            tbl = LyricLinesTable(show_actor=show_actor)
+            try:
+                tbl.resize(520, 180)
+                tbl.set_rows(
+                    [
+                        {"start": 1000, "end": 4000, "text": "OverlapA", "actor": "甲"},
+                        {"start": 3000, "end": 6000, "text": "OverlapB", "actor": "乙"},
+                        {"start": 6000, "end": 9000, "text": "TouchC", "actor": ""},
+                        {"start": 10000, "end": 13000, "text": "SoloD", "actor": "甲"},
+                    ],
+                    format_time=format_time,
+                )
+                tbl.show()
+                # 点击第 0 行：当前行 #CEFFE7 + 上下 #FF5BEF 边框；与第 1 行真重叠，第 1 行红字 #FF0000
+                tbl.set_current_row(0)
+                self.assertEqual(tbl.overlap_rows(), [1])
+                self.assertEqual(tbl.item(0, text_col).background().color().name().upper(), CURRENT_BG)
+                self.assertEqual(tbl.item(1, text_col).foreground().color().name().upper(), OVERLAP_TEXT_COLOR)
+                self.assertEqual(tbl.item(0, text_col).foreground().color().name().upper(), TEXT_COLOR)
+                self.assertEqual(tbl.item(2, text_col).foreground().color().name().upper(), TEXT_COLOR)
+                self.app.processEvents()
+                img_idle = tbl.viewport().grab().toImage()
+                r0 = tbl.visualItemRect(tbl.item(0, text_col))
+                r1 = tbl.visualItemRect(tbl.item(1, text_col))
+                self.assertEqual(img_idle.pixelColor(r0.right() - 10, r0.center().y()).name().upper(), CURRENT_BG)
+                self.assertEqual(img_idle.pixelColor(r0.right() - 10, r0.top()).name().upper(), CURRENT_BORDER)
+                self.assertEqual(img_idle.pixelColor(r0.right() - 10, r0.bottom()).name().upper(), CURRENT_BORDER)
+                has_red = any(
+                    img_idle.pixelColor(x, y).red() > 200
+                    and img_idle.pixelColor(x, y).green() < 80
+                    and img_idle.pixelColor(x, y).blue() < 80
+                    for x in range(r1.left() + 4, min(r1.left() + 80, r1.right()))
+                    for y in range(r1.top() + 2, r1.bottom() - 2)
+                )
+                self.assertTrue(has_red, "重叠行真实渲染像素应包含红色文字")
+
+                # 点击第 1 行：第 2 行首尾恰好相接 (6000 == 6000) 不算重叠，仅第 0 行变红
+                tbl.set_current_row(1)
+                self.assertEqual(tbl.overlap_rows(), [0])
+                self.assertEqual(tbl.item(0, text_col).foreground().color().name().upper(), OVERLAP_TEXT_COLOR)
+                self.assertEqual(tbl.item(2, text_col).foreground().color().name().upper(), TEXT_COLOR)
+
+                # 草稿边界拖宽到 6500：实时与第 2 行重叠；清除草稿恢复
+                tbl.set_draft_range(1, 3000, 6500)
+                self.assertEqual(tbl.overlap_rows(), [0, 2])
+                tbl.set_draft_range(None)
+                self.assertEqual(tbl.overlap_rows(), [0])
+
+                # 播放高亮：当前行是第 1 行，播到第 0 行时第 0 行呈极浅奶油黄 #FFFDEA，第 1 行保持 #CEFFE7
+                tbl.set_playhead_ms(2000)
+                self.assertEqual(tbl.playing_rows(), [0])
+                self.assertEqual(tbl.item(0, text_col).background().color().name().upper(), PLAYING_BG)
+                self.assertEqual(tbl.item(1, text_col).background().color().name().upper(), CURRENT_BG)
+                self.app.processEvents()
+                img_play = tbl.viewport().grab().toImage()
+                self.assertEqual(img_play.pixelColor(r0.right() - 10, r0.center().y()).name().upper(), PLAYING_BG)
+                self.assertEqual(img_play.pixelColor(r1.right() - 10, r1.center().y()).name().upper(), CURRENT_BG)
+                tbl.set_playhead_ms(3500)
+                self.assertEqual(tbl.playing_rows(), [0, 1])
+
+                # 勾选 + 播放叠加态：Aegisub 选中优先级高于播放浅黄，保留勾选并使用 #CEFFE7
+                tbl.toggle_row(0)
+                self.assertEqual(tbl.checked_rows(), [0])
+                self.assertEqual(tbl.item(0, text_col).background().color().name().upper(), CHECKED_BG)
+                self.app.processEvents()
+                img_chk = tbl.viewport().grab().toImage()
+                self.assertEqual(img_chk.pixelColor(r0.right() - 10, r0.center().y()).name().upper(), CHECKED_BG)
+
+                # 间隙与停止播放清除浅黄；当前行(1)保持 #CEFFE7
+                tbl.set_playhead_ms(9500)
+                self.assertEqual(tbl.playing_rows(), [])
+                self.assertEqual(tbl.item(1, text_col).background().color().name().upper(), CURRENT_BG)
+                tbl.set_playhead_ms(3500)
+                self.assertEqual(tbl.playing_rows(), [0, 1])
+                tbl.set_playhead_ms(None)
+                self.assertEqual(tbl.playing_rows(), [])
+                self.assertEqual(tbl.item(1, text_col).background().color().name().upper(), CURRENT_BG)
+            finally:
+                tbl.close()
+                tbl.deleteLater()
+
+    def test_timing_and_template_page_playback_and_raw_overlap_sync(self) -> None:
+        from core import projects, settings
+        from ui.template_page import TemplatePage
+        from ui.timing_editor import TimingPage
+
+        # ④ 播放位置联动表格浅黄，停止播放清除
+        tp4 = TimingPage()
+        try:
+            tp4.artifact = {
+                "pages": [{
+                    "name": "主词",
+                    "lines": [
+                        {"start": 1000, "end": 4000, "text": "A", "plain": "A",
+                         "units": [{"base": "A", "furi": "", "dur": 300}]},
+                        {"start": 5000, "end": 8000, "text": "B", "plain": "B",
+                         "units": [{"base": "B", "furi": "", "dur": 300}]},
+                    ],
+                }],
+            }
+            tp4.page_index = 0
+            tp4._fill_table()
+            tp4._playing = True
+            tp4._play_end = 10000
+            tp4._pcm_playing = False
+            tp4._anchor_ms = 2000
+            tp4._anchor_t = 0.0
+            with mock.patch.object(tp4, "_now_playhead", return_value=2000):
+                tp4._on_position()
+            self.assertEqual(tp4.table.playing_rows(), [0])
+            tp4._stop(reset_ui=False)
+            self.assertEqual(tp4.table.playing_rows(), [])
+        finally:
+            tp4.deleteLater()
+
+        # ⑤ 按原始 align 时轴判定重叠（间隔 1s 即使应用模板提前 3s 也不算重叠），且行模式播放亮浅黄
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            page = None
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root):
+                try:
+                    page = TemplatePage()
+                    p = projects.create("PlaySync", "Artist", {"path": ""})
+                    p["lyrics"]["pages"] = [{
+                        "name": "主词",
+                        "original": "[00:01.00]A\n[00:05.00]B",
+                        "translation": "", "combined": "",
+                    }]
+                    p["artifacts"]["align"] = {
+                        "pages": [{
+                            "name": "主词",
+                            "lines": [
+                                {"start": 1000, "end": 4000, "text": "A", "plain": "A",
+                                 "units": [{"base": "A", "furi": "", "dur": 300}]},
+                                {"start": 5000, "end": 8000, "text": "B", "plain": "B",
+                                 "units": [{"base": "B", "furi": "", "dur": 300}]},
+                            ],
+                        }],
+                    }
+                    projects.save(p)
+                    page.set_project(p)
+                    page._set_current_row(0)
+                    self.assertEqual(page.lines_table.overlap_rows(), [])
+                    page.show()
+                    page._on_player_position(2500)
+                    self.assertEqual(page.lines_table.playing_rows(), [0])
+                    page._on_player_position(6500)
+                    self.assertEqual(page.lines_table.playing_rows(), [1])
+                    page._on_player_position(4500)
+                    self.assertEqual(page.lines_table.playing_rows(), [])
+                finally:
+                    if page is not None:
+                        page.close()
+                        page.shutdown()
+                        page.deleteLater()
+
+
+@unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过 UI 离屏回归测试")
+class LineContextMenuAndSplitUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _app()
+
+    def test_split_line_karaoke_dialog_defaults_and_toggle(self) -> None:
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtGui import QWheelEvent
+        from core import timing
+        from ui.split_line_dialog import SplitLineKaraokeDialog
+
+        line = {
+            "start": 1000,
+            "end": 3000,
+            "text": "{薄|う}{紅|べに}",
+            "plain": "薄紅",
+            "units": [
+                {"base": "薄", "furi": "う", "dur": 40},
+                {"base": "", "furi": "す", "marker": "#|", "dur": 30},
+                {"base": "", "furi": "", "dur": 50},
+                {"base": "紅", "furi": "べに", "dur": 80},
+            ],
+        }
+        dlg = SplitLineKaraokeDialog(line, translation="淡红")
+        try:
+            # Longest interior blank group starts at index 2; trimming yields 2 clean segments
+            self.assertEqual(dlg.result_cuts(), [2])
+            self.assertTrue(dlg.trim_boundary_blanks())
+            self.assertTrue(dlg.btn_ok.isEnabled())
+            dlg._clear_cuts()
+            self.assertEqual(dlg.result_cuts(), [])
+            self.assertFalse(dlg.btn_ok.isEnabled())
+            dlg._toggle_cut(3)
+            self.assertEqual(dlg.result_cuts(), [3])
+            self.assertTrue(dlg.btn_ok.isEnabled())
+        finally:
+            dlg.deleteLater()
+
+        # base == "#" 续读合并、滚轮横移隐藏滚动条、自然分句默认推荐、手动填写翻译不被覆盖
+        real_units = timing.line_to_units("{寝|ね}そべる{道|みち}で{泳|およ}いだ{空|そら}に")
+        for u, d in zip(real_units, [30, 36, 30, 28, 24, 36, 60, 28, 32, 32, 18, 24, 24, 24]):
+            u["dur"] = d
+        long_line = {
+            "start": 136900,
+            "end": 141480,
+            "text": "{寝|ね}そべる{道|みち}で{泳|およ}いだ{空|そら}に",
+            "plain": "寝そべる道で泳いだ空に",
+            "units": real_units,
+        }
+        dlg2 = SplitLineKaraokeDialog(
+            long_line, translation="[02:17.518]横卧道路 游向天空")
+        try:
+            self.assertEqual(dlg2.result_cuts(), [7])  # 自然分句在「で(k60)」后切开
+            segs = dlg2._segments()
+            self.assertEqual([s["plain"] for s in segs], ["寝そべる道で", "泳いだ空に"])
+            for s in segs:
+                self.assertNotIn("#", s["plain"])
+
+            # 滚轮横移 & 隐藏滚动条
+            sa = dlg2._strip_scroll
+            self.assertEqual(sa.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            self.assertEqual(sa.verticalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            self.assertLessEqual(dlg2._strip.cut_icon_height(), 24)
+            self.assertGreaterEqual(dlg2._preview_scroll.minimumHeight(), 240)
+            row_w = dlg2._preview_layout.itemAt(0).widget()
+            self.assertLessEqual(row_w.sizeHint().height(), 42)
+
+            dlg2.resize(420, 560)
+            dlg2.show()
+            self.app.processEvents()
+            hbar = sa.horizontalScrollBar()
+            before = hbar.value()
+            ev = QWheelEvent(
+                QPointF(20, 20), QPointF(20, 20),
+                QPoint(0, 0), QPoint(0, -120),
+                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+            )
+            sa.wheelEvent(ev)
+            self.assertTrue(ev.isAccepted())
+            if hbar.maximum() > 0:
+                self.assertGreater(hbar.value(), before)
+
+            # 翻译不做自动拆分（去除前导时间戳，首段保留原译，二段留空），手动倒装填写保留
+            self.assertEqual(dlg2.result_translations(), ["横卧道路 游向天空", ""])
+            dlg2._trans_edits[0].setText("游向天空")
+            dlg2._on_trans_edited(0, "游向天空")
+            dlg2._trans_edits[1].setText("横卧道路")
+            dlg2._on_trans_edited(1, "横卧道路")
+            dlg2._toggle_cut(11)
+            self.assertEqual(dlg2.result_translations()[:2], ["游向天空", "横卧道路"])
+        finally:
+            dlg2.deleteLater()
+
+    def test_timing_and_template_context_menu_delete_and_duplicate(self) -> None:
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMenu as _RealQMenu
+        from core import projects, settings
+        from ui.template_page import TemplatePage
+        from ui.timing_editor import TimingPage
+
+        pick_text = {"target": "重复行"}
+
+        class _NoBlockMenu(_RealQMenu):
+            def exec(self, *args, **kwargs):
+                for act in self.actions():
+                    if pick_text["target"] in act.text():
+                        return act
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root):
+                p = projects.create("CtxOps", "Artist", {"path": ""})
+                p["lyrics"]["pages"] = [{
+                    "name": "主词",
+                    "original": "[00:01.00]A\n[00:04.00]B",
+                    "translation": "甲\n乙", "combined": "",
+                }]
+                p["artifacts"]["align"] = {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [
+                            {"start": 1000, "end": 3000, "text": "A", "plain": "A",
+                             "units": [{"base": "A", "furi": "", "dur": 200}]},
+                            {"start": 4000, "end": 6000, "text": "B", "plain": "B",
+                             "units": [{"base": "B", "furi": "", "dur": 200}]},
+                        ],
+                    }],
+                }
+                projects.save(p)
+
+                tp4 = TimingPage()
+                try:
+                    tp4.project = p
+                    tp4.artifact = p["artifacts"]["align"]
+                    tp4.page_index = 0
+                    tp4._fill_table()
+                    pick_text["target"] = "重复行"
+                    with mock.patch("ui.timing_editor.QMenu", _NoBlockMenu):
+                        tp4._table_context_menu(0, QPoint(0, 0))
+                    self.assertEqual(len(tp4.artifact["pages"][0]["lines"]), 3)
+                    pick_text["target"] = "删除行"
+                    with mock.patch("ui.timing_editor.QMenu", _NoBlockMenu):
+                        tp4._table_context_menu(0, QPoint(0, 0))
+                    self.assertEqual(len(tp4.artifact["pages"][0]["lines"]), 2)
+                finally:
+                    tp4.deleteLater()
+
+                tp5 = TemplatePage()
+                try:
+                    tp5.set_project(p)
+                    pick_text["target"] = "重复行"
+                    with mock.patch("ui.template_page.QMenu", _NoBlockMenu):
+                        tp5._table_context_menu(0, QPoint(0, 0))
+                    self.assertEqual(len(p["artifacts"]["align"]["pages"][0]["lines"]), 3)
+                    pick_text["target"] = "删除行"
+                    with mock.patch("ui.template_page.QMenu", _NoBlockMenu):
+                        tp5._table_context_menu(0, QPoint(0, 0))
+                    self.assertEqual(len(p["artifacts"]["align"]["pages"][0]["lines"]), 2)
+                finally:
+                    tp5.close()
+                    tp5.shutdown()
+                    tp5.deleteLater()
 
 
 if __name__ == "__main__":

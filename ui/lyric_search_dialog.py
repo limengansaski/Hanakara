@@ -214,14 +214,10 @@ class LyricSearchPanel(QWidget):
         self.btn_cancel = button("取消", "Secondary")
         self.btn_cancel.clicked.connect(self.cancelRequested.emit)
         self.btn_cancel.setVisible(show_cancel)
-        self.btn_import_new = button("新建页写入", "Secondary")
         self.btn_import_cur = button("写入原词与翻译", "Primary")
-        self.btn_import_new.setEnabled(False)
         self.btn_import_cur.setEnabled(False)
-        self.btn_import_new.clicked.connect(lambda: self._accept_import("new"))
         self.btn_import_cur.clicked.connect(lambda: self._accept_import("current"))
         foot.addWidget(self.btn_cancel)
-        foot.addWidget(self.btn_import_new)
         foot.addWidget(self.btn_import_cur)
         foot_card.v.addLayout(foot)
         root.addWidget(foot_card)
@@ -277,7 +273,6 @@ class LyricSearchPanel(QWidget):
         self.trans_label.hide()
         self.trans_preview.hide()
         self.btn_import_cur.setEnabled(False)
-        self.btn_import_new.setEnabled(False)
         self.result_hint.setText("搜索中…")
         self.preview_hint.setText("")
         self.btn_search.setEnabled(False)
@@ -336,7 +331,6 @@ class LyricSearchPanel(QWidget):
         self._fetch_token += 1
         token = self._fetch_token
         self.btn_import_cur.setEnabled(False)
-        self.btn_import_new.setEnabled(False)
         self.preview_hint.setText(f"正在获取《{item.title}》…")
         self.orig_preview.clear()
         self.trans_preview.clear()
@@ -357,7 +351,6 @@ class LyricSearchPanel(QWidget):
             return
         self.preview_hint.setText(f"获取失败：{msg}")
         self.btn_import_cur.setEnabled(False)
-        self.btn_import_new.setEnabled(False)
 
     def _processed_texts(self) -> tuple[str, str]:
         if self._current_payload is None:
@@ -389,7 +382,6 @@ class LyricSearchPanel(QWidget):
 
         has_orig = bool(orig.strip())
         self.btn_import_cur.setEnabled(has_orig)
-        self.btn_import_new.setEnabled(has_orig)
         if not has_orig:
             self.preview_hint.setText("该版本无可导入的歌词正文")
             return

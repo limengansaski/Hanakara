@@ -93,90 +93,6 @@ def overlay_timestamps(reference: str, target: str) -> str:
     return "\n".join(out)
 
 
-class NameDialog(QDialog):
-    """重命名歌词页等场景的通用命名对话框。"""
-
-    def __init__(self, parent, title: str, hint: str, initial: str = ""):
-        super().__init__(parent)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setModal(True)
-        self.resize(400, 230)
-        self._drag = None
-        self._value: str | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)
-        card = QFrame()
-        card.setObjectName("DialogCard")
-        outer.addWidget(card)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 18)
-        lay.setSpacing(10)
-
-        head = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(3)
-        t = QLabel(title)
-        t.setObjectName("DialogTitle")
-        h = QLabel(hint)
-        h.setObjectName("DialogHint")
-        h.setWordWrap(True)
-        col.addWidget(t)
-        col.addWidget(h)
-        head.addLayout(col, 1)
-        close = button("✕", "Ghost")
-        close.setFixedSize(30, 30)
-        close.clicked.connect(self.reject)
-        head.addWidget(close, 0, Qt.AlignTop)
-        lay.addLayout(head)
-
-        self.edit = QLineEdit(initial)
-        self.edit.selectAll()
-        lay.addWidget(self.edit)
-
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        cancel = button("取消", "Secondary")
-        ok = button("确定", "Primary")
-        foot.addWidget(cancel)
-        foot.addWidget(ok)
-        lay.addLayout(foot)
-        cancel.clicked.connect(self.reject)
-        ok.clicked.connect(self._accept)
-        self.edit.returnPressed.connect(self._accept)
-        self._center_on_parent()
-
-    def _accept(self) -> None:
-        value = self.edit.text().strip()
-        if not value:
-            self.edit.setFocus()
-            return
-        self._value = value
-        self.accept()
-
-    def value(self) -> str | None:
-        return self._value
-
-    def _center_on_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is not None:
-            geo = parent.window().geometry()
-            self.move(geo.center().x() - self.width() // 2,
-                      geo.center().y() - self.height() // 2)
-
-    def mousePressEvent(self, e):  # noqa: N802
-        if e.button() == Qt.LeftButton:
-            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, e):  # noqa: N802
-        if self._drag is not None and e.buttons() & Qt.LeftButton:
-            self.move(e.globalPosition().toPoint() - self._drag)
-
-    def mouseReleaseEvent(self, e):  # noqa: N802
-        self._drag = None
-
-
 class ImportModeDialog(QDialog):
     """导入文件时询问：单语 → 原词；双语 → 合成。"""
 
@@ -404,111 +320,9 @@ class EffectiveLinesDialog(QDialog):
         self._drag = None
 
 
-class AddPageDialog(QDialog):
-    """新增歌词标签页：对唱 / 和声 / 自定义。"""
-
-    PRESETS = ("对唱", "和声")
-
-    def __init__(self, parent=None, existing: list[str] | None = None):
-        super().__init__(parent)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setModal(True)
-        self.resize(420, 300)
-        self._existing = existing or []
-        self._drag = None
-        self._name: str | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)
-        card = QFrame()
-        card.setObjectName("DialogCard")
-        outer.addWidget(card)
-
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(22, 18, 22, 18)
-        lay.setSpacing(12)
-
-        head = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(3)
-        t = QLabel("新增歌词页")
-        t.setObjectName("DialogTitle")
-        h = QLabel("每页三个框：原词 / 翻译 / 合成。")
-        h.setObjectName("DialogHint")
-        col.addWidget(t)
-        col.addWidget(h)
-        head.addLayout(col, 1)
-        close = button("✕", "Ghost")
-        close.setFixedSize(30, 30)
-        close.clicked.connect(self.reject)
-        head.addWidget(close, 0, Qt.AlignTop)
-        lay.addLayout(head)
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        for name in self.PRESETS:
-            b = button(name, "Secondary")
-            b.clicked.connect(lambda _=False, n=name: self._pick(n))
-            row.addWidget(b)
-        row.addStretch(1)
-        lay.addLayout(row)
-
-        self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("自定义名字，比如：第二段 / 童声 / 旁白")
-        lay.addWidget(self.name_edit)
-
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        cancel = button("取消", "Secondary")
-        ok = button("创建", "Primary")
-        foot.addWidget(cancel)
-        foot.addWidget(ok)
-        lay.addLayout(foot)
-        cancel.clicked.connect(self.reject)
-        ok.clicked.connect(lambda: self._pick(self.name_edit.text().strip()))
-        self.name_edit.returnPressed.connect(lambda: self._pick(self.name_edit.text().strip()))
-
-        self._center_on_parent()
-
-    def _center_on_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is not None:
-            geo = parent.window().geometry()
-            self.move(geo.center().x() - self.width() // 2,
-                      geo.center().y() - self.height() // 2)
-
-    def _pick(self, name: str) -> None:
-        name = (name or "").strip()
-        if not name:
-            self.name_edit.setFocus()
-            return
-        base, n = name, 2
-        while name in self._existing:
-            name = f"{base} {n}"
-            n += 1
-        self._name = name
-        self.accept()
-
-    def selected_name(self) -> str | None:
-        return self._name
-
-    def mousePressEvent(self, e):  # noqa: N802
-        if e.button() == Qt.LeftButton:
-            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, e):  # noqa: N802
-        if self._drag is not None and e.buttons() & Qt.LeftButton:
-            self.move(e.globalPosition().toPoint() - self._drag)
-
-    def mouseReleaseEvent(self, e):  # noqa: N802
-        self._drag = None
-
-
 class LyricEditorPage(QWidget):
     edited = Signal(str)
     pagesChanged = Signal()
-    sampleRequested = Signal()
     saveRequested = Signal()
     nextRequested = Signal()
     notified = Signal(str)
@@ -602,26 +416,17 @@ class LyricEditorPage(QWidget):
         self.tabs = QTabBar()
         self.tabs.setObjectName("LyricEditorPage.PageTabs")
         self.tabs.setExpanding(False)
-        self.tabs.setMovable(True)
+        self.tabs.setMovable(False)
         self.tabs.setDrawBase(False)
         self.tabs.setUsesScrollButtons(False)
         self.tabs.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.tabs.setElideMode(Qt.ElideRight)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        self.tabs.tabBarDoubleClicked.connect(self._rename_page)
-        self.tabs.tabMoved.connect(self._on_tab_moved)
-        self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tabs.customContextMenuRequested.connect(self._tab_context_menu)
         track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
 
-        self.new_page_button = PillButton("＋", "ghost", radius=15)
-        self.new_page_button.setObjectName("LyricEditorPage.NewPageButton")
-        self.new_page_button.setFixedSize(26, 26)
-        self.new_page_button.setToolTip("新增歌词页")
-        self.new_page_button.clicked.connect(self._add_page_dialog)
-        track_lay.addWidget(self.new_page_button, 0, Qt.AlignVCenter)
-
         track.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.tab_track = track
+        self.tab_track.setVisible(False)
         card.v.addWidget(track, 0, Qt.AlignHCenter)
 
         grid = QGridLayout()
@@ -694,30 +499,6 @@ class LyricEditorPage(QWidget):
         return card
 
     # ------------------------------------------------------------ 页
-    def _on_tab_moved(self, from_idx: int, to_idx: int) -> None:
-        if getattr(self, "_reordering_tabs", False):
-            return
-        if (from_idx == 0 or to_idx == 0
-                or not (0 <= from_idx < len(self.pages))
-                or not (0 <= to_idx < len(self.pages))):
-            self._reordering_tabs = True
-            self.tabs.blockSignals(True)
-            try:
-                self.tabs.moveTab(to_idx, from_idx)
-            finally:
-                self.tabs.blockSignals(False)
-                self._reordering_tabs = False
-            self._rebuild_tab_buttons()
-            return
-        moved = self.pages.pop(from_idx)
-        self.pages.insert(to_idx, moved)
-        cur = self.tabs.currentIndex()
-        if 0 <= cur < len(self.pages):
-            self.page_index = cur
-        self._load_page(self.page_index)
-        self._rebuild_tab_buttons()
-        self.pagesChanged.emit()
-
     def _on_tab_changed(self, index: int) -> None:
         if index < 0 or index >= len(self.pages):
             return
@@ -958,72 +739,10 @@ class LyricEditorPage(QWidget):
             n = len([l for l in editor.toPlainText().split("\n") if l.strip()])
             label.setText(f"{n} 行")
 
-    def _rebuild_tab_buttons(self) -> None:
-        """主词页不带关闭键，其余页在标签内显示 ×。"""
-        for i in range(self.tabs.count()):
-            old = self.tabs.tabButton(i, QTabBar.RightSide)
-            if old is not None:
-                self.tabs.setTabButton(i, QTabBar.RightSide, None)
-                old.deleteLater()
-            if i == 0:
-                continue
-            btn = PillButton("✕", "ghost", radius=15)
-            btn.setFixedSize(18, 18)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setToolTip("删除此页")
-            btn.clicked.connect(lambda _=False, idx=i: self._delete_page(idx))
-            self.tabs.setTabButton(i, QTabBar.RightSide, btn)
-
-    def _rename_page(self, index: int) -> None:
-        if index <= 0 or index >= len(self.pages):
-            return
-        dialog = NameDialog(self, "重命名歌词页", "标签名会显示在顶部标签栏。",
-                            self.pages[index]["name"])
-        if not dialog.exec() or not dialog.value():
-            return
-        name = dialog.value()
-        used = {p["name"] for i, p in enumerate(self.pages) if i != index}
-        base, n = name, 2
-        while name in used:
-            name = f"{base} {n}"
-            n += 1
-        self.pages[index]["name"] = name
-        self.tabs.setTabText(index, name)
-        self.pagesChanged.emit()
-
-    def _tab_context_menu(self, pos) -> None:
-        index = self.tabs.tabAt(pos)
-        if index < 0:
-            return
-        menu = QMenu(self)
-        rename = menu.addAction("重命名")
-        delete = menu.addAction("删除此页")
-        delete.setEnabled(index > 0 and len(self.pages) > 1)
-        action = menu.exec(self.tabs.mapToGlobal(pos))
-        if action is rename:
-            self._rename_page(index)
-        elif action is delete:
-            self._delete_page_confirmed(index)
-
-    def _delete_page(self, index: int) -> None:
-        """点标签里的 × 直接删除，主词不可删。"""
-        if index <= 0 or index >= len(self.pages):
-            return
-        self._close_page(index)
-
-    def _delete_page_confirmed(self, index: int) -> None:
-        if index <= 0 or index >= len(self.pages):
-            return
-        if dialogs.ask_confirm(
-                self, "删除歌词页",
-                f"删除「{self.pages[index]['name']}」？这一页的原词、翻译、合成都会删掉。",
-                ok_text="删除", danger=True):
-            self._close_page(index)
-
-    def _add_page_dialog(self) -> None:
-        dialog = AddPageDialog(self, [p["name"] for p in self.pages])
-        if dialog.exec() and dialog.selected_name():
-            self.add_page(dialog.selected_name())
+    def _sync_tab_track_visibility(self) -> None:
+        """只有分组页超过 1 个时（如 ④/⑤ 已快速分组或旧多页工程）才显示切换标签栏。"""
+        if hasattr(self, "tab_track"):
+            self.tab_track.setVisible(len(self.pages) > 1)
 
     def add_page(self, name: str, original: str = "",
                  translation: str = "", combined: str = "") -> None:
@@ -1036,20 +755,7 @@ class LyricEditorPage(QWidget):
         self.tabs.setCurrentIndex(index)
         self.page_index = index
         self._load_page(index)
-        self._rebuild_tab_buttons()
-        self.pagesChanged.emit()
-
-    def _close_page(self, index: int) -> None:
-        if index <= 0 or len(self.pages) <= 1:
-            return
-        self.pages.pop(index)
-        self.tabs.blockSignals(True)
-        self.tabs.removeTab(index)
-        self.tabs.blockSignals(False)
-        self.page_index = min(index, len(self.pages) - 1)
-        self.tabs.setCurrentIndex(self.page_index)
-        self._load_page(self.page_index)
-        self._rebuild_tab_buttons()
+        self._sync_tab_track_visibility()
         self.pagesChanged.emit()
 
     # ------------------------------------------------------------ 数据
@@ -1106,7 +812,7 @@ class LyricEditorPage(QWidget):
         self.page_index = 0
         self.tabs.setCurrentIndex(0)
         self._load_page(0)
-        self._rebuild_tab_buttons()
+        self._sync_tab_track_visibility()
 
     def set_stats(self, stats: dict, issues: list | None = None) -> None:
         self.total_chip.setText(f"总行 {stats.get('total', 0)}")
@@ -1168,16 +874,6 @@ class LyricEditorPage(QWidget):
                              suggested: str, verbatim: list) -> None:
         from core import settings
 
-        if mode == "new":
-            existing = {p.get("name") or "" for p in self.pages}
-            base = (suggested or "搜索歌词").strip() or "搜索歌词"
-            name = base
-            idx = 2
-            while name in existing:
-                name = f"{base} ({idx})"
-                idx += 1
-            self.add_page(name)
-
         self._set_field("original", orig)
         v_list = list(verbatim or [])
         if v_list:
@@ -1205,34 +901,6 @@ class LyricEditorPage(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self.online_panel.shutdown()
         super().closeEvent(event)
-
-    def _import_verbatim(self) -> None:
-        from pathlib import Path
-        path, _ = QFileDialog.getOpenFileName(
-            self, "导入逐字歌词", "",
-            "逐字歌词 (*.lrc *.yrc *.qrc *.krc *.ass *.txt);;所有文件 (*)")
-        if not path:
-            return
-        try:
-            raw_bytes = Path(path).read_bytes()
-        except OSError:
-            return
-        if Path(path).suffix.lower() == ".krc" or raw_bytes.startswith(b"krc1"):
-            text = lyric_search.decode_krc_bytes(raw_bytes)
-        else:
-            text = raw_bytes.decode("utf-8-sig", errors="replace")
-        converted, vlines = lyric_search.parse_mixed_verbatim(text, keep_timestamps=True)
-        page = self.pages[self.page_index]
-        if vlines:
-            page["verbatim"] = vlines
-        else:
-            page.pop("verbatim", None)
-        self._last_declined_verbatim = ""
-        self._set_field("original", converted)
-        self._refresh_verbatim_highlights()
-        self.notified.emit(
-            f"已导入逐字歌词，共 {len(vlines)} 行" if vlines
-            else "未检测到逐字标签，已按普通歌词导入")
 
     def _import(self) -> None:
         from pathlib import Path

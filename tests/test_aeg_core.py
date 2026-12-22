@@ -1327,5 +1327,373 @@ class FontPackAndSingleStyleTimingTests(unittest.TestCase):
         self.assertGreaterEqual(out[2]["start"], out[1]["end"])
 
 
+class QuickGroupingMappingTests(unittest.TestCase):
+    def test_extract_effective_lines_and_translation_map_skip_pure_timestamp_lines(self) -> None:
+        from core import alignment, template
+
+        orig = "[00:01.00]第一句\n[00:05.00]\n[00:06.00]第二句"
+        trans = "翻译一\n\n翻译二"
+        pairs = alignment.extract_effective_lines(orig, trans)
+        self.assertEqual(pairs, [("[00:01.00]第一句", "翻译一"), ("[00:06.00]第二句", "翻译二")])
+
+        project = {
+            "lyrics": {
+                "pages": [{"name": "主词", "original": orig, "translation": trans}],
+                "raw": orig,
+            },
+            "artifacts": {},
+        }
+        tmap = template.translation_map(project)
+        self.assertEqual(tmap, {(0, 0): "翻译一", (0, 1): "翻译二"})
+
+    def test_move_lines_to_group_syncs_all_four_stores_and_sorts(self) -> None:
+        from core import alignment
+
+        project = {
+            "lyrics": {
+                "raw": "[00:01.00]A\n[00:05.00]\n[00:06.00]B\n[00:10.00]C",
+                "pages": [{
+                    "name": "主词",
+                    "original": "[00:01.00]A\n[00:05.00]\n[00:06.00]B\n[00:10.00]C",
+                    "translation": "译A\n\n译B\n译C",
+                    "combined": "",
+                    "verbatim": [
+                        {"plain": "A", "start": 1000, "end": 3000, "words": []},
+                        {"plain": "B", "start": 6000, "end": 8000, "words": []},
+                        {"plain": "C", "start": 10000, "end": 12000, "words": []},
+                    ],
+                }],
+            },
+            "artifacts": {
+                "reading": {
+                    "pages": [{"name": "主词", "text": "[00:01.00]{A|えー}\n[00:06.00]{B|びー}\n[00:10.00]{C|しー}"}],
+                },
+                "align": {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [
+                            {"start": 1000, "end": 3000, "text": "{A|えー}", "plain": "A",
+                             "actor": "甲", "units": [{"base": "A", "furi": "えー", "dur": 200}]},
+                            {"start": 6000, "end": 8000, "text": "{B|びー}", "plain": "B",
+                             "actor": "乙", "units": [{"base": "B", "furi": "びー", "dur": 200}]},
+                            {"start": 10000, "end": 12000, "text": "{C|しー}", "plain": "C",
+                             "actor": "乙", "units": [{"base": "C", "furi": "しー", "dur": 200}]},
+                        ],
+                    }],
+                },
+            },
+        }
+        # 先把 C (idx=2) 转入新组「对唱」，再把 B (idx=1) 转入「对唱」，应自动按时间排成 [B, C]
+        r1 = alignment.move_lines_to_group(project, 0, [2], "对唱")
+        self.assertEqual(r1["moved"], 1)
+        self.assertEqual(r1["target_name"], "对唱")
+        r2 = alignment.move_lines_to_group(project, 0, [1], "对唱")
+        self.assertEqual(r2["moved"], 1)
+
+        align_pages = project["artifacts"]["align"]["pages"]
+        self.assertEqual([p["name"] for p in align_pages], ["主词", "对唱"])
+        self.assertEqual([l["plain"] for l in align_pages[0]["lines"]], ["A"])
+        self.assertEqual([l["plain"] for l in align_pages[1]["lines"]], ["B", "C"])
+        self.assertEqual(align_pages[1]["lines"][0]["units"][0]["furi"], "びー")
+        self.assertEqual(align_pages[1]["lines"][0]["actor"], "乙")
+
+        lp0, lp1 = project["lyrics"]["pages"]
+        self.assertEqual(lp0["original"], "[00:01.00]A")
+        self.assertEqual(lp0["translation"], "译A")
+        self.assertEqual(lp1["original"], "[00:06.00]B\n[00:10.00]C")
+        self.assertEqual(lp1["translation"], "译B\n译C")
+        self.assertEqual([v["plain"] for v in lp1["verbatim"]], ["B", "C"])
+
+        rp0, rp1 = project["artifacts"]["reading"]["pages"]
+        self.assertEqual(rp0["text"], "[00:01.00]{A|えー}")
+        self.assertEqual(rp1["text"], "[00:06.00]{B|びー}\n[00:10.00]{C|しー}")
+
+    def test_move_lines_to_group_remaps_anchors_updates_reading_and_cleans_empty_group(self) -> None:
+        from core import alignment
+
+        project = {
+            "lyrics": {
+                "raw": "[00:01.00]A\n[00:05.00]B",
+                "pages": [
+                    {"name": "主词", "original": "[00:01.00]A\n[00:05.00]B",
+                     "translation": "译A\n译B", "combined": ""},
+                    {"name": "和声", "original": "[00:03.00]H",
+                     "translation": "译H", "combined": ""},
+                    {"name": "尾声", "original": "[00:20.00]E",
+                     "translation": "译E", "combined": ""},
+                ],
+            },
+            "page_style_groups": {"主词": "K1/K2", "和声": "和声", "尾声": "K3/K4"},
+            "manual_anchors": {"0:0": 1000, "0:1": 5000, "1:0": 3000, "2:0": 20000},
+            "artifacts": {
+                "reading": {
+                    "text": "[00:01.00]{A|えー}\n[00:05.00]{B|びー}",
+                    "rubies": 3,
+                    "pages": [
+                        {"name": "主词", "text": "[00:01.00]{A|えー}\n[00:05.00]{B|びー}"},
+                        {"name": "和声", "text": "[00:03.00]{H|えいち}"},
+                        {"name": "尾声", "text": "[00:20.00]{E|いー}"},
+                    ],
+                },
+                "align": {
+                    "pages": [
+                        {"name": "主词", "lines": [
+                            {"start": 1000, "end": 2500, "text": "{A|えー}", "plain": "A", "units": []},
+                            {"start": 5000, "end": 7000, "text": "{B|びー}", "plain": "B", "units": []},
+                        ]},
+                        {"name": "和声", "lines": [
+                            {"start": 3000, "end": 4500, "text": "{H|えいち}", "plain": "H", "units": []},
+                        ]},
+                        {"name": "尾声", "lines": [
+                            {"start": 20000, "end": 22000, "text": "{E|いー}", "plain": "E", "units": []},
+                        ]},
+                    ],
+                },
+            },
+        }
+        # 把「和声」唯一一行移回「主词」：按时间排成 [A, H, B]，空分组「和声」应被自动清理，
+        # 「尾声」页号应由 2 顺移到 1，manual_anchors 同步重映射。
+        res = alignment.move_lines_to_group(project, 1, [0], "主词")
+        self.assertEqual(res["moved"], 1)
+        self.assertEqual(res["removed_empty_group"], "和声")
+        self.assertEqual(res["target_page_idx"], 0)
+        self.assertEqual([p["name"] for p in project["artifacts"]["align"]["pages"]], ["主词", "尾声"])
+        self.assertEqual([p["name"] for p in project["lyrics"]["pages"]], ["主词", "尾声"])
+        self.assertEqual([p["name"] for p in project["artifacts"]["reading"]["pages"]], ["主词", "尾声"])
+        self.assertNotIn("和声", project["page_style_groups"])
+        self.assertEqual(project["page_style_groups"]["尾声"], "K3/K4")
+        self.assertEqual(
+            project["manual_anchors"],
+            {"0:0": 1000, "0:1": 3000, "0:2": 5000, "1:0": 20000},
+        )
+        self.assertEqual(
+            project["artifacts"]["reading"]["text"],
+            "[00:01.00]{A|えー}\n[00:03.00]{H|えいち}\n[00:05.00]{B|びー}",
+        )
+        self.assertEqual(project["artifacts"]["reading"]["rubies"], 4)
+
+        # 主词页即使全部移空也不会被删除
+        res2 = alignment.move_lines_to_group(project, 0, [0, 1, 2], "尾声")
+        self.assertEqual(res2["removed_empty_group"], "")
+        self.assertEqual([p["name"] for p in project["artifacts"]["align"]["pages"]], ["主词", "尾声"])
+
+    def test_translation_line_count_matches_translation_map_with_timestamp_blanks(self) -> None:
+        from core import template
+
+        project = {
+            "lyrics": {
+                "pages": [{
+                    "name": "主词",
+                    "original": "[00:01.00]A\n[00:04.00]\n[00:05.00]B\n",
+                    "translation": "[00:01.00]译A\n[00:04.00]占位\n[00:05.00]译B\n",
+                    "combined": "",
+                }],
+            },
+            "artifacts": {
+                "align": {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [
+                            {"start": 1000, "end": 3000, "text": "A", "plain": "A", "units": []},
+                            {"start": 5000, "end": 7000, "text": "B", "plain": "B", "units": []},
+                        ],
+                    }],
+                },
+            },
+        }
+        tmap = template.translation_map(project)
+        self.assertEqual(template.translation_line_count(project), len(tmap))
+        self.assertEqual(tmap, {(0, 0): "译A", (0, 1): "译B"})
+
+
+class LineOpsCoreTests(unittest.TestCase):
+    def _sample_project(self) -> dict:
+        return {
+            "lyrics": {
+                "raw": "[00:01.00]薄紅\n[00:04.00]空へ",
+                "pages": [
+                    {
+                        "name": "主词",
+                        "original": "[00:01.00]薄紅\n[00:04.00]空へ",
+                        "translation": "淡红\n向天空",
+                        "combined": "",
+                        "verbatim": [],
+                    },
+                    {
+                        "name": "和声",
+                        "original": "[00:02.00]ああ",
+                        "translation": "啊",
+                        "combined": "",
+                        "verbatim": [],
+                    },
+                ],
+            },
+            "artifacts": {
+                "reading": {
+                    "text": "{薄|うす}{紅|べに}\n{空|そら}へ",
+                    "rubies": 3,
+                    "pages": [
+                        {"name": "主词", "text": "{薄|うす}{紅|べに}\n{空|そら}へ"},
+                        {"name": "和声", "text": "ああ"},
+                    ],
+                },
+                "align": {
+                    "created": 0.0,
+                    "pages": [
+                        {
+                            "name": "主词",
+                            "lines": [
+                                {
+                                    "start": 1000,
+                                    "end": 3000,
+                                    "text": "{薄|うす}{紅|べに}",
+                                    "plain": "薄紅",
+                                    "units": [
+                                        {"base": "薄", "furi": "う", "dur": 40},
+                                        {"base": "", "furi": "す", "marker": "#|", "dur": 30},
+                                        {"base": "", "furi": "", "dur": 50},
+                                        {"base": "紅", "furi": "べに", "dur": 80},
+                                    ],
+                                },
+                                {
+                                    "start": 4000,
+                                    "end": 6000,
+                                    "text": "{空|そら}へ",
+                                    "plain": "空へ",
+                                    "units": [
+                                        {"base": "空", "furi": "そら", "dur": 120},
+                                        {"base": "へ", "furi": "", "dur": 80},
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "name": "和声",
+                            "lines": [
+                                {
+                                    "start": 2000,
+                                    "end": 3000,
+                                    "text": "ああ",
+                                    "plain": "ああ",
+                                    "units": [{"base": "あ", "furi": "", "dur": 50},
+                                              {"base": "あ", "furi": "", "dur": 50}],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+            "manual_anchors": {"0:1": 4000},
+            "page_style_groups": {"和声": "grp-1"},
+        }
+
+    def test_units_to_annotated_text_and_k_unit_groups_protect_continuation(self) -> None:
+        from core import alignment, timing
+        proj = self._sample_project()
+        units = proj["artifacts"]["align"]["pages"][0]["lines"][0]["units"]
+        self.assertEqual(alignment.units_to_annotated_text(units), "{薄|うす}{紅|べに}")
+        groups = alignment.k_unit_groups(units)
+        self.assertEqual(len(groups), 3)
+        self.assertEqual((groups[0]["start_idx"], groups[0]["end_idx"]), (0, 2))
+        self.assertEqual(groups[0]["dur_cs"], 70)
+        self.assertEqual(groups[0]["furi"], "うす")
+        self.assertTrue(groups[1]["is_blank"])
+        self.assertEqual(groups[2]["text"], "紅")
+
+        # 真实 timing.line_to_units 输出使用 base == "#" 表示续读
+        real_units = timing.line_to_units("{寝|ね}そべる{道|みち}で{泳|およ}いだ{空|そら}に")
+        for u, d in zip(real_units, [30, 36, 30, 28, 24, 36, 60, 28, 32, 32, 18, 24, 24, 24]):
+            u["dur"] = d
+        annotated = alignment.units_to_annotated_text(real_units)
+        self.assertIn("{道|みち}", annotated)
+        self.assertIn("{泳|およ}", annotated)
+        self.assertIn("{空|そら}", annotated)
+        self.assertNotIn("#", alignment.plain_text(annotated))
+        real_groups = alignment.k_unit_groups(real_units)
+        self.assertEqual(len(real_groups), 11)
+        by_text = {g["text"]: g for g in real_groups}
+        self.assertEqual(by_text["道"]["furi"], "みち")
+        self.assertEqual(by_text["道"]["dur_cs"], 60)
+        self.assertEqual(by_text["泳"]["furi"], "およ")
+        self.assertEqual(by_text["空"]["furi"], "そら")
+        self.assertNotIn("#", by_text)
+
+        # 不允许从 base == "#" 的续读处切开汉字
+        proj_real = self._sample_project()
+        proj_real["artifacts"]["align"]["pages"][0]["lines"][0]["units"] = real_units
+        res_bad = alignment.split_line_by_k_units(proj_real, 0, 0, [5])
+        self.assertEqual(res_bad["created"], 0)
+
+    def test_delete_lines_syncs_stores_and_cleans_empty_group(self) -> None:
+        from core import alignment
+        proj = self._sample_project()
+        res = alignment.delete_lines(proj, 0, [0])
+        self.assertEqual(res["deleted"], 1)
+        self.assertEqual(len(proj["artifacts"]["align"]["pages"][0]["lines"]), 1)
+        self.assertEqual(proj["manual_anchors"], {"0:0": 4000})
+        self.assertIn("空へ", proj["lyrics"]["pages"][0]["original"])
+
+        res2 = alignment.delete_lines(proj, 1, [0])
+        self.assertEqual(res2["removed_empty_group"], "和声")
+        self.assertEqual(len(proj["artifacts"]["align"]["pages"]), 1)
+        self.assertNotIn("和声", proj["page_style_groups"])
+
+    def test_insert_and_duplicate_lines(self) -> None:
+        from core import alignment
+        proj = self._sample_project()
+        ins = alignment.insert_line(proj, 0, 0, after=True)
+        self.assertEqual(ins["inserted_idx"], 1)
+        mid = proj["artifacts"]["align"]["pages"][0]["lines"][1]
+        self.assertEqual((mid["start"], mid["end"]), (3000, 4000))
+        self.assertEqual(proj["manual_anchors"], {"0:2": 4000})
+
+        dup = alignment.duplicate_lines(proj, 0, [0])
+        self.assertEqual(dup["duplicated"], 1)
+        self.assertEqual(dup["inserted_indices"], [1])
+        self.assertEqual(len(proj["artifacts"]["align"]["pages"][0]["lines"]), 4)
+        self.assertEqual(proj["manual_anchors"], {"0:3": 4000})
+
+    def test_merge_lines_karaoke_and_make_continuous(self) -> None:
+        from core import alignment
+        proj = self._sample_project()
+        res = alignment.merge_lines_karaoke(proj, 0, [0, 1])
+        self.assertEqual(res["merged"], 2)
+        lines = proj["artifacts"]["align"]["pages"][0]["lines"]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["start"], lines[0]["end"]), (1000, 6000))
+        self.assertIn("薄紅", lines[0]["plain"])
+        self.assertIn("空へ", lines[0]["plain"])
+        # 1000ms gap between 3000 and 4000 inserts dur=100 blank unit
+        self.assertTrue(any(u.get("dur") == 100 and u.get("base") == "" for u in lines[0]["units"]))
+
+        proj2 = self._sample_project()
+        adj_end = alignment.make_times_continuous(proj2, 0, [0, 1], mode="end")
+        self.assertEqual(adj_end["adjusted"], 1)
+        self.assertEqual(proj2["artifacts"]["align"]["pages"][0]["lines"][0]["end"], 4000)
+
+        proj3 = self._sample_project()
+        adj_start = alignment.make_times_continuous(proj3, 0, [0, 1], mode="start")
+        self.assertEqual(adj_start["adjusted"], 1)
+        self.assertEqual(proj3["artifacts"]["align"]["pages"][0]["lines"][1]["start"], 3000)
+
+    def test_split_line_by_k_units_trims_blanks_and_preserves_continuation(self) -> None:
+        from core import alignment
+        proj = self._sample_project()
+        # cut=1 is inside #| continuation group -> rejected; cut=3 starts 紅 -> valid
+        res_bad = alignment.split_line_by_k_units(proj, 0, 0, [1])
+        self.assertEqual(res_bad["created"], 0)
+
+        res = alignment.split_line_by_k_units(
+            proj, 0, 0, [3], translations=["淡", "红"], trim_boundary_blanks=True)
+        self.assertEqual(res["created"], 2)
+        lines = proj["artifacts"]["align"]["pages"][0]["lines"]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual((lines[0]["start"], lines[0]["end"]), (1000, 1700))
+        self.assertEqual((lines[1]["start"], lines[1]["end"]), (2200, 3000))
+        self.assertEqual(lines[0]["plain"], "薄")
+        self.assertEqual(lines[1]["plain"], "紅")
+        self.assertEqual(proj["manual_anchors"], {"0:2": 4000})
+
+
 if __name__ == "__main__":
     unittest.main()

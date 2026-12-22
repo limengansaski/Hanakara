@@ -14,9 +14,8 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from core import pipeline, projects, singers, storage, template as template_core, template_library
+from core import alignment, pipeline, projects, singers, storage, template as template_core, template_library
 from core.jobs import Job
-from core.sample import build_sample
 from ui import dialogs, theme
 from ui.auto_align_page import AutoAlignPage
 from ui.home import HomePage
@@ -88,7 +87,7 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.4.2")
+        self.ver = QLabel("v0.0.5")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
@@ -377,7 +376,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.4.2：Hanakara 桌面版")
+        self._note("v0.0.5：Hanakara 桌面版")
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
@@ -490,7 +489,6 @@ class MainWindow(QWidget):
 
         self.edit_page.edited.connect(lambda _t: self._timer.start())
         self.edit_page.edited.connect(self._update_stats_now)
-        self.edit_page.sampleRequested.connect(self._load_sample)
         self.edit_page.notified.connect(self._toast)
         self.edit_page.saveRequested.connect(self._save_now)
         self.edit_page.nextRequested.connect(self._next_step)
@@ -518,6 +516,9 @@ class MainWindow(QWidget):
         self.template_page.templateChanged.connect(self._on_template_changed)
         self.template_page.editLineRequested.connect(self._on_template_edit_line)
         self.template_page.dataChanged.connect(self._refresh)
+        self.template_page.groupsChanged.connect(self._on_groups_changed)
+        if hasattr(self.align_page, "groupsChanged"):
+            self.align_page.groupsChanged.connect(self._on_groups_changed)
 
         self.render_page.notified.connect(self._toast)
         self.render_page.finished.connect(self._on_render_done)
@@ -527,11 +528,12 @@ class MainWindow(QWidget):
         self.render_page.manageTagsRequested.connect(lambda: self._open_settings("render"))
 
         # 文本框改动实时落盘，180ms 合并写盘，避免每个键都写磁盘
+        self._edit_pages_dirty = False
         self._pages_timer = QTimer(self)
         self._pages_timer.setSingleShot(True)
         self._pages_timer.setInterval(180)
         self._pages_timer.timeout.connect(self._commit_pages)
-        self.edit_page.pagesChanged.connect(lambda: self._pages_timer.start())
+        self.edit_page.pagesChanged.connect(self._on_edit_pages_changed)
 
         self.titlebar.btn_edit.clicked.connect(self._open_edit_menu)
         self.titlebar.btn_settings.clicked.connect(lambda: self._open_settings())
@@ -590,6 +592,7 @@ class MainWindow(QWidget):
             self._shutdown_all_pages(final=False)
             self._commit_text()
             self._commit_pages()
+        self._stop_edit_timers()
         self.project = None
         self._undo_stack.clear()
         self._redo_stack.clear()
@@ -639,6 +642,7 @@ class MainWindow(QWidget):
         meta = p["meta"]
         pages = _load_pages(p)
         self.edit_page.set_pages(pages)
+        self._stop_edit_timers()
         self.edit_page.set_search_hint(meta.get("title", ""), meta.get("artist", ""))
         self.edit_page.set_language_mode(p["lyrics"].get("language_mode", "bilingual"))
         self.reading_page.set_project(p, pages, p["artifacts"].get("reading"))
@@ -708,9 +712,65 @@ class MainWindow(QWidget):
         self._commit_pages()
         self.show_step("reading")
 
-    def _commit_pages(self) -> None:
+    def _stop_edit_timers(self) -> None:
+        for attr in ("_timer", "_pages_timer"):
+            timer = getattr(self, attr, None)
+            if timer is not None and timer.isActive():
+                timer.stop()
+        self._edit_pages_dirty = False
+
+    def _flush_edit_stage(self) -> None:
         if not self.project:
             return
+        had_pending = (
+            (hasattr(self, "_timer") and self._timer.isActive())
+            or (hasattr(self, "_pages_timer") and self._pages_timer.isActive())
+            or bool(getattr(self, "_edit_pages_dirty", False))
+        )
+        if hasattr(self, "_timer") and self._timer.isActive():
+            self._timer.stop()
+        if hasattr(self, "_pages_timer") and self._pages_timer.isActive():
+            self._pages_timer.stop()
+        if had_pending:
+            self._commit_text()
+            self._commit_pages()
+
+    def _on_edit_pages_changed(self) -> None:
+        self._edit_pages_dirty = True
+        self._pages_timer.start()
+
+    def _on_groups_changed(self) -> None:
+        """④/⑤ 执行快速分组后统一写盘、写 ASS、标 stale、入撤销栈并反向同步 ①/②。"""
+        if not self.project:
+            return
+        p = self.project
+        self._stop_edit_timers()
+        align_art = (p.get("artifacts") or {}).get("align")
+        if isinstance(align_art, dict):
+            try:
+                align_art["ass"] = alignment.write_ass(p, align_art)
+            except Exception:  # noqa: BLE001
+                pass
+            align_art["created"] = time.time()
+            p["stages"].setdefault("align", {"status": "pending", "rev": 0, "at": None}).update(
+                status="done", at=time.time())
+        pipeline.mark_stale(p, "align")
+        projects.save(p)
+        self._capture_undo_point("快速分组")
+        pages = _load_pages(p)
+        self.edit_page.set_pages(pages)
+        self._stop_edit_timers()
+        self.reading_page.set_project(
+            p, pages, (p.get("artifacts") or {}).get("reading"))
+        stamp = time.strftime("%H:%M:%S")
+        self.saved_label.setText(f"已保存 {stamp}")
+        self.align_page.set_saved(stamp)
+        self._refresh()
+
+    def _commit_pages(self) -> None:
+        if not self.project or not getattr(self, "_edit_pages_dirty", False):
+            return
+        self._edit_pages_dirty = False
         self.project["lyrics"]["pages"] = self.edit_page.pages_data()
         self.project["lyrics"]["language_mode"] = self.edit_page.language_mode
         projects.save(self.project)
@@ -724,6 +784,8 @@ class MainWindow(QWidget):
         # 离开④前先停播并结算未落盘文本，再兜底保存手动补时轴的锚点，
         # 保证紧接着刷新的 ③ 计划里已经能看到这些锚点。
         prev_stage = self._current_stage_key()
+        if prev_stage == "edit" and key != "edit":
+            self._flush_edit_stage()
         if prev_stage == "reading" and key != "reading":
             self.reading_page.flush_autosave()
         if key != "align" and hasattr(self, "align_page"):
@@ -736,7 +798,7 @@ class MainWindow(QWidget):
         if key != "sub":
             self.template_page.stop_preview()
         if key == "reading":
-            self.reading_page.set_pages(self.edit_page.pages_data())
+            self.reading_page.set_pages(_load_pages(self.project))
         if key == "autoalign":
             self.auto_page.set_project(self.project)
         if key == "align":
@@ -784,13 +846,24 @@ class MainWindow(QWidget):
     def _commit_text(self) -> None:
         if not self.project:
             return
-        text = self.edit_page.text()
+        if hasattr(self, "_timer") and self._timer.isActive():
+            self._timer.stop()
         p = self.project
+        dirty = bool(getattr(self, "_edit_pages_dirty", False))
+        text = self.edit_page.text()
+        if not dirty:
+            if p["lyrics"].get("raw", "") == text:
+                self._refresh()
+            return
         if p["lyrics"].get("raw", "") == text:
             self._refresh()
             return
         p["lyrics"]["raw"] = text
         p["lyrics"]["pages"] = self.edit_page.pages_data()
+        p["lyrics"]["language_mode"] = self.edit_page.language_mode
+        if hasattr(self, "_pages_timer") and self._pages_timer.isActive():
+            self._pages_timer.stop()
+        self._edit_pages_dirty = False
         st = p["stages"]["edit"]
         if text.strip():
             st["status"] = "done"
@@ -805,15 +878,6 @@ class MainWindow(QWidget):
         self.saved_label.setText(f"已保存 {stamp}")
         self.edit_page.set_saved(stamp)
         self._refresh()
-
-    def _load_sample(self) -> None:
-        if not self.project:
-            return
-        sample = build_sample()
-        self.edit_page.set_text(sample["text"])
-        self._commit_text()
-        self._note(f"已载入示例：{sample['title']}")
-        self._toast(f"已载入示例：{sample['title']}")
 
     def _set_mode(self, mode: str) -> None:
         if not self.project:
@@ -1175,6 +1239,7 @@ class MainWindow(QWidget):
                                  "translation": "", "combined": ""}]
         p["lyrics"]["language_mode"] = "bilingual"
         p.pop("manual_anchors", None)
+        p.pop("page_style_groups", None)
         p["stages"] = pipeline.new_project()["stages"]
         p["artifacts"] = {}
         p.pop("align_backup", None)
@@ -1182,6 +1247,7 @@ class MainWindow(QWidget):
         default_pages = [{"name": "主词", "original": "",
                           "translation": "", "combined": ""}]
         self.edit_page.set_pages(default_pages)
+        self._stop_edit_timers()
         self.edit_page.set_language_mode("bilingual")
         self.reading_page.set_project(p, default_pages, None)
         self.auto_page.set_project(p)
@@ -1204,7 +1270,7 @@ class MainWindow(QWidget):
             k: copy.deepcopy(project.get(k))
             for k in (
                 "lyrics", "artifacts", "stages", "page_style_groups",
-                "translation", "template_extras", "manual_anchors",
+                "singers", "translation", "template_extras", "manual_anchors",
                 "align_backup",
             )
             if k in project
@@ -1243,7 +1309,7 @@ class MainWindow(QWidget):
         try:
             for k in (
                 "lyrics", "artifacts", "stages", "page_style_groups",
-                "translation", "template_extras", "manual_anchors",
+                "singers", "translation", "template_extras", "manual_anchors",
                 "align_backup",
             ):
                 if k in snap:
@@ -1253,6 +1319,7 @@ class MainWindow(QWidget):
             projects.save(self.project)
             pages = _load_pages(self.project)
             self.edit_page.set_pages(pages)
+            self._stop_edit_timers()
             self.edit_page.set_language_mode(
                 (self.project.get("lyrics") or {}).get("language_mode", "bilingual"))
             self.reading_page.set_project(

@@ -32,6 +32,7 @@ from core import (
 )
 from core.assfile import format_time
 from . import dialogs
+from .lyric_table import LyricLinesTable
 from .miuix import (
     MiuixCheckBox, MiuixComboBox, MiuixRadioButton, MiuixSpinBox,
 )
@@ -44,7 +45,6 @@ from .template_manager import TemplateManagerDialog
 from .theme import C
 from .widgets import Card, Segmented, button
 
-CHECK_ROLE = int(Qt.UserRole) + 101
 MODE_ROWS = "rows"
 MODE_SINGERS = "singers"
 
@@ -77,120 +77,6 @@ class TemplateJob(QThread):
             self.failed.emit("已取消")
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
-
-
-# ---------------------------------------------------------------- 自绘控件
-class _CheckDelegate(QStyledItemDelegate):
-    """第一列：原生行背景 + 自绘 13px 勾选框 + 选中左侧蓝条。"""
-
-    def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(34, 24)
-
-    def paint(self, painter, option, index) -> None:
-        super().paint(painter, option, index)
-        checked = bool(index.data(CHECK_ROLE))
-        rect = option.rect
-        if rect.width() <= 1 or rect.height() <= 1:
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
-        if checked:
-            painter.fillRect(
-                QRectF(rect.left() + 1.0, rect.top() + 3.0,
-                       2.0, max(1.0, rect.height() - 6.0)),
-                QColor("#3482FF"))
-        size = 13.0
-        cx = rect.left() + rect.width() / 2.0
-        cy = rect.top() + rect.height() / 2.0
-        box = QRectF(cx - size / 2.0 + 0.5, cy - size / 2.0 + 0.5, size, size)
-        path = QPainterPath()
-        path.addRoundedRect(box, 3.0, 3.0)
-        if checked:
-            painter.fillPath(path, QColor("#3482FF"))
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.7,
-                                Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            check = QPainterPath()
-            check.moveTo(box.left() + 3.2, box.top() + 6.7)
-            check.lineTo(box.left() + 5.5, box.top() + 9.0)
-            check.lineTo(box.left() + 9.8, box.top() + 3.9)
-            painter.drawPath(check)
-        else:
-            painter.setBrush(QColor("#FFFFFF"))
-            painter.setPen(QPen(QColor("#C5CBD6"), 1.0))
-            painter.drawPath(path)
-        painter.restore()
-
-
-class _CheckHeader(QHeaderView):
-    """表头第一列的全选 / 反选框，支持半选态。"""
-
-    def __init__(self, orientation, parent=None):
-        super().__init__(orientation, parent)
-        self._state = 0  # 0 未选 1 全选 2 半选
-        self.setSectionsClickable(True)
-        self.setHighlightSections(False)
-        self.setFixedHeight(26)
-
-    def set_check_state(self, state: int) -> None:
-        state = max(0, min(2, int(state)))
-        if state != self._state:
-            self._state = state
-            self.update()
-
-    def paintSection(self, painter, rect, logicalIndex):  # noqa: N802
-        super().paintSection(painter, rect, logicalIndex)
-        if logicalIndex != 0 or rect.width() <= 1:
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
-        size = 13.0
-        box = QRectF(rect.center().x() - size / 2.0 + 0.5,
-                     rect.center().y() - size / 2.0 + 0.5, size, size)
-        path = QPainterPath()
-        path.addRoundedRect(box, 3.0, 3.0)
-        if self._state:
-            painter.fillPath(path, QColor("#3482FF"))
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.6,
-                                Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            if self._state == 1:
-                check = QPainterPath()
-                check.moveTo(box.left() + 3.2, box.top() + 6.8)
-                check.lineTo(box.left() + 5.5, box.top() + 9.1)
-                check.lineTo(box.left() + 9.8, box.top() + 3.9)
-                painter.drawPath(check)
-            else:
-                painter.drawLine(QPoint(int(box.left() + 3.2),
-                                        int(box.center().y())),
-                                 QPoint(int(box.right() - 3.2),
-                                        int(box.center().y())))
-        else:
-            painter.setBrush(QColor("#FFFFFF"))
-            painter.setPen(QPen(QColor("#C5CBD6"), 1.0))
-            painter.drawPath(path)
-        painter.restore()
-
-
-class _LinesTable(QTableWidget):
-    """把鼠标事件转给 TemplatePage，保留 Qt 的双击信号。"""
-
-    def __init__(self, page, parent=None):
-        super().__init__(0, 6, parent)
-        self.page = page
-
-    def mousePressEvent(self, event):  # noqa: N802
-        self.page._table_press(event)
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):  # noqa: N802
-        self.page._table_move(event)
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):  # noqa: N802
-        self.page._table_release(event)
-        super().mouseReleaseEvent(event)
-
-    def contextMenuEvent(self, event):  # noqa: N802
-        self.page._table_context_menu(event.pos(), event.globalPos())
 
 
 class _ElidedLabel(QLabel):
@@ -233,6 +119,7 @@ class TemplatePage(QWidget):
     templateChanged = Signal(str)
     editLineRequested = Signal(int, int)  # align page index, line index
     dataChanged = Signal()
+    groupsChanged = Signal()
 
     PAGE_QSS = """
     QRadioButton {
@@ -350,23 +237,11 @@ class TemplatePage(QWidget):
         self._mode = MODE_ROWS
         self._extras_raw: dict = {}
         self._ruby_source = "original"
-        self._anchor_row: int | None = None
         self._syncing = False
         self._transient_template: Path | None = None
         self._template_entries: list[dict] = []
         self._template_syncing = False
         self._template_custom = False
-        self._pressing = False
-        self._press_row = -1
-        self._press_col = -1
-        self._press_pos = QPoint()
-        self._press_used = False
-        self._press_moved = False
-        self._long_press_used = False
-        self._paint_active = False
-        self._paint_value = True
-        self._last_paint_row = -1
-        self._skip_double = False
         self._track_buttons: list[QPushButton] = []
         self._singer_records: list[dict] = []
         self._singer_colors: dict[str, QColor] = {}
@@ -394,10 +269,6 @@ class TemplatePage(QWidget):
         self._font_save_timer.setSingleShot(True)
         self._font_save_timer.setInterval(300)
         self._font_save_timer.timeout.connect(self._save_ruby_font_setting)
-        self._long_press = QTimer(self)
-        self._long_press.setSingleShot(True)
-        self._long_press.setInterval(250)
-        self._long_press.timeout.connect(self._on_long_press)
         self._video_expanded = False
         self._video_overlay: QWidget | None = None
         self._video_overlay_host: QWidget | None = None
@@ -561,6 +432,11 @@ class TemplatePage(QWidget):
         self.track_bar.setFixedHeight(30)
         self.track_bar.changed.connect(self._on_track_selected)
         head.addWidget(self.track_bar)
+        self.btn_move_group = button("转移到分组", "Secondary")
+        self.btn_move_group.setFixedHeight(28)
+        self.btn_move_group.setToolTip("将勾选（或选中）的行转移到其他歌词分组或新建分组")
+        self.btn_move_group.clicked.connect(self._on_move_group_button)
+        head.addWidget(self.btn_move_group)
         # 演唱者标注模式下的「原词 / 翻译」视图切换。
         head.addSpacing(8)
         self.lang_bar = Segmented(["原词", "翻译"], "原词")
@@ -615,52 +491,15 @@ class TemplatePage(QWidget):
         head.addWidget(self.mode_bar)
         card.v.addLayout(head)
 
-        self.lines_table = _LinesTable(self)
-        table = self.lines_table
-        table.setColumnCount(6)
-        header = _CheckHeader(Qt.Horizontal, table)
-        table.setHorizontalHeader(header)
-        table.setHorizontalHeaderLabels(
-            ["", "#", "开始", "结束", "歌手", "文本"])
-        table.verticalHeader().setVisible(False)
-        table.setAlternatingRowColors(True)
-        table.setShowGrid(False)
-        table.setFrameShape(QFrame.NoFrame)
-        table.setEditTriggers(QTableWidget.NoEditTriggers)
-        table.setSelectionBehavior(QTableWidget.SelectRows)
-        table.setSelectionMode(QAbstractItemView.NoSelection)
-        table.setFocusPolicy(Qt.NoFocus)
-        table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        table.verticalHeader().setDefaultSectionSize(24)
-        table.horizontalHeader().setHighlightSections(False)
-        table.horizontalHeader().setSectionsClickable(True)
-        table.horizontalHeader().sectionClicked.connect(
-            self._on_header_section_clicked)
-        table.setMouseTracking(True)
-        table.viewport().setMouseTracking(True)
-        table.setTextElideMode(Qt.ElideRight)
-        table.setItemDelegateForColumn(0, _CheckDelegate(table))
-        table.setStyleSheet(
-            "QTableWidget { background:transparent; border:none;"
-            " alternate-background-color:#F7F8FA; font-size:11.5px; }"
-            "QHeaderView::section { background:transparent; border:none;"
-            " border-bottom:1px solid #EDEFF3; color:#8A909B;"
-            " font-size:10.5px; padding:3px 5px; }"
-            "QTableWidget::item { padding:1px 5px; border:none; }"
-            "QTableWidget::item:selected { background:#EAF2FF; color:#1E2430; }")
-        for col in range(6):
-            item = table.horizontalHeaderItem(col)
-            if item is not None:
-                item.setTextAlignment(Qt.AlignCenter if col < 5
-                                      else (Qt.AlignLeft | Qt.AlignVCenter))
-        for col in range(5):
-            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.Stretch)
-        header.setMinimumSectionSize(32)
-        table.setMinimumHeight(150)
-        table.setToolTip(
+        self.lines_table = LyricLinesTable(show_actor=True, parent=self)
+        self.lines_table.setToolTip(
             "行模式：单击跳转预览 · 双击回「编辑时轴」 · 左键按住 0.25 秒进入多选并拖动划选")
-        table.cellDoubleClicked.connect(self._on_line_double_clicked)
+        self.lines_table.currentRowChanged.connect(self._on_table_current_row_changed)
+        self.lines_table.rowActivated.connect(self._on_table_row_activated)
+        self.lines_table.rowDoubleClicked.connect(self._on_line_double_clicked)
+        self.lines_table.selectionChanged.connect(self._on_table_selection_changed)
+        self.lines_table.longPressMultiSelectChanged.connect(self._on_table_long_press_changed)
+        self.lines_table.rowContextMenuRequested.connect(self._table_context_menu)
 
         self.ruby_view = RubyLyricsView(self)
         self.ruby_view.selectionChanged.connect(self._on_ruby_selection_changed)
@@ -686,7 +525,7 @@ class TemplatePage(QWidget):
         self.body_stack = QStackedWidget()
         self.body_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.body_stack.setMinimumHeight(150)
-        self.body_stack.addWidget(table)
+        self.body_stack.addWidget(self.lines_table)
         self.body_stack.addWidget(self.ruby_scroll)
         self.body_stack.setCurrentIndex(0)
         card.v.addWidget(self.body_stack, 1)
@@ -1206,11 +1045,8 @@ class TemplatePage(QWidget):
         return tracks or [{"name": "主词", "page": 0, "lines": []}]
 
     def _reload_tracks(self) -> None:
-        self._long_press.stop()
-        self._pressing = False
-        self._paint_active = False
+        self.lines_table.stop_interaction()
         self._checked.clear()
-        self._anchor_row = None
         self._current_row = None
         self._tracks = self._tracks_from_project()
         self._current_track = max(0, min(self._current_track,
@@ -1247,19 +1083,13 @@ class TemplatePage(QWidget):
         name = self._tracks[index].get("name") or f"轨 {index + 1}"
         self.track_bar.set_current(name)
         self._checked.clear()
-        self._anchor_row = None
         self._current_row = None
         self._populate_table()
         self._refresh_singer_list()
         self._update_row_info()
 
     def _populate_table(self) -> None:
-        table = self.lines_table
-        table.setUpdatesEnabled(False)
-        table.clearContents()
-        table.setRowCount(0)
         self._checked.clear()
-        self._anchor_row = None
         self._line_rows = []
         rows: list[dict] = []
         track = self._tracks[self._current_track] if self._tracks else None
@@ -1284,30 +1114,7 @@ class TemplatePage(QWidget):
                     "translation": str(trans_map.get(
                         (page_index, line_index)) or ""),
                 })
-        table.setRowCount(len(rows))
-        for row, rec in enumerate(rows):
-            check_item = QTableWidgetItem()
-            check_item.setData(CHECK_ROLE, False)
-            check_item.setFlags(Qt.ItemIsEnabled)
-            table.setItem(row, 0, check_item)
-            values = (str(row + 1), format_time(rec["start"]),
-                      format_time(rec["end"]), rec["actor"] or "—", rec["text"])
-            for offset, value in enumerate(values):
-                col = offset + 1
-                cell = QTableWidgetItem(str(value))
-                if col < 5:
-                    cell.setTextAlignment(Qt.AlignCenter)
-                elif col == 5:
-                    cell.setToolTip(rec["text"])
-                table.setItem(row, col, cell)
-            if not rec["actor"]:
-                actor_item = table.item(row, 4)
-                if actor_item is not None:
-                    actor_item.setForeground(QBrush(QColor("#A6ABB5")))
-        table.setUpdatesEnabled(True)
-        table.resizeColumnsToContents()
-        if table.columnWidth(0) < 32:
-            table.setColumnWidth(0, 32)
+        self.lines_table.set_rows(rows, format_time=format_time)
         self._line_rows = rows
         self._refresh_ruby_model()
         self._sync_selection_ui()
@@ -1316,50 +1123,18 @@ class TemplatePage(QWidget):
         if not (0 <= row < len(self._line_rows)):
             return
         rec = self._line_rows[row]
-        checked = row in self._checked
-        check_item = self.lines_table.item(row, 0)
-        if check_item is not None:
-            check_item.setData(CHECK_ROLE, checked)
-        if checked:
-            brush = QBrush(QColor("#EAF2FF"))
-        elif row == self._current_row:
-            brush = QBrush(QColor("#F5F8FF"))
-        else:
-            brush = QBrush()
-        for col in range(0, 6):
-            item = self.lines_table.item(row, col)
-            if item is not None:
-                item.setBackground(brush)
-        actor_item = self.lines_table.item(row, 4)
-        if actor_item is not None:
-            actor = rec.get("actor") or ""
-            actor_item.setText(actor or "—")
-            actor_item.setForeground(QBrush(
-                QColor("#1E2430") if actor else QColor("#A6ABB5")))
-            actor_item.setToolTip(actor)
-        self.lines_table.viewport().update()
+        self.lines_table.update_row(row, actor=str(rec.get("actor") or ""))
 
     def _set_current_row(self, row: int | None) -> None:
-        old = self._current_row
         self._current_row = row
-        if old is not None and old != row:
-            self._refresh_row(old)
-        if row is not None:
-            self._refresh_row(row)
+        self.lines_table.set_current_row(row, emit=False)
         self._update_row_info()
 
     def _sync_selection_ui(self) -> None:
-        total = len(self._line_rows)
         selected = len(self._checked)
-        state = 0
-        if total and selected == total:
-            state = 1
-        elif selected:
-            state = 2
-        self.lines_table.horizontalHeader().set_check_state(state)
         self._update_row_info()
         if self._mode == MODE_ROWS:
-            if self._long_press_used:
+            if self.lines_table.is_long_press_active():
                 self._set_mode_status(f"多选 · 已选 {selected} 行")
             elif selected:
                 self._set_mode_status(f"已选 {selected} 行")
@@ -1432,7 +1207,7 @@ class TemplatePage(QWidget):
             self._checked.add(row)
         else:
             self._checked.discard(row)
-        self._refresh_row(row)
+        self.lines_table.set_checked_rows(self._checked, emit=False)
 
     def _toggle_row(self, row: int) -> None:
         if 0 <= row < len(self._line_rows):
@@ -1440,10 +1215,8 @@ class TemplatePage(QWidget):
 
     def _set_selection(self, rows) -> None:
         wanted = {r for r in rows if 0 <= r < len(self._line_rows)}
-        changed = wanted.symmetric_difference(self._checked)
         self._checked = wanted
-        for row in changed:
-            self._refresh_row(row)
+        self.lines_table.set_checked_rows(wanted, emit=False)
 
     def _replace_selection(self, row: int) -> None:
         self._set_selection({row})
@@ -1459,134 +1232,34 @@ class TemplatePage(QWidget):
 
     def _clear_selection(self) -> None:
         self._set_selection(set())
-        self._anchor_row = None
+        self.lines_table.clear_checked(emit=False)
         self._sync_selection_ui()
 
-    def _on_header_section_clicked(self, column: int) -> None:
-        if column != 0:
-            return
-        total = len(self._line_rows)
-        if not total:
-            return
-        if len(self._checked) == total:
-            self._set_selection(set())
-        else:
-            self._set_selection(range(total))
-        self._sync_selection_ui()
-
-    # ------------------------------------------------------------------ 鼠标
-    def _row_at(self, pos: QPoint) -> int:
-        index = self.lines_table.indexAt(pos)
-        return index.row() if index.isValid() else -1
-
-    def _table_press(self, event) -> None:
-        if event.button() != Qt.LeftButton:
-            return
-        self._long_press.stop()
-        pos = event.position().toPoint()
-        index = self.lines_table.indexAt(pos)
-        row = index.row() if index.isValid() else -1
-        col = index.column() if index.isValid() else -1
-        self._pressing = row >= 0
-        self._press_row, self._press_col = row, col
-        self._press_pos = pos
-        self._press_used = False
-        self._press_moved = False
-        self._long_press_used = False
-        self._skip_double = False
-        self._paint_active = False
-        self._last_paint_row = row
-        if row < 0:
-            return
-        self._set_current_row(row)
-        previous_anchor = self._anchor_row
-        self._anchor_row = row
-        if col == 0:
-            self._toggle_row(row)
-            self._sync_selection_ui()
-            self._press_used = True
-            self._paint_active = True
-            self._paint_value = row in self._checked
-            return
-        self._long_press.start()
-
-    def _table_move(self, event) -> None:
-        if not self._pressing:
-            return
-        pos = event.position().toPoint()
-        if (pos - self._press_pos).manhattanLength() > 6:
-            self._press_moved = True
-            if self._long_press.isActive():
-                self._long_press.stop()
-        if self._paint_active:
-            self._auto_scroll(pos)
-            row = self._row_at(pos)
-            if row >= 0:
-                self._paint_rows_to(row)
-
-    def _auto_scroll(self, pos: QPoint) -> None:
-        table = self.lines_table
-        bar = table.verticalScrollBar()
-        viewport = table.viewport()
-        if pos.y() < 18:
-            bar.setValue(bar.value() - max(6, bar.singleStep()))
-        elif pos.y() > viewport.height() - 18:
-            bar.setValue(bar.value() + max(6, bar.singleStep()))
-
-    def _paint_rows_to(self, row: int) -> None:
-        if not self._paint_active:
-            return
-        start = self._last_paint_row if self._last_paint_row >= 0 else row
-        if start < 0:
-            start = row
-        step = 1 if row >= start else -1
-        for current in range(start, row + step, step):
-            if 0 <= current < len(self._line_rows):
-                self._set_row_checked(current, self._paint_value)
-        self._last_paint_row = row
-        self._sync_selection_ui()
-
-    def _on_long_press(self) -> None:
-        if not self._pressing or self._press_moved:
-            return
-        if self._press_row < 0 or self._press_col == 0:
-            return
-        if self._mode != MODE_ROWS:
-            return
-        self._long_press_used = True
-        self._paint_active = True
-        self._paint_value = True
-        self._last_paint_row = self._press_row
-        self._set_row_checked(self._press_row, True)
-        self._anchor_row = self._press_row
-        self.lines_table.viewport().setCursor(Qt.CrossCursor)
-        self._sync_selection_ui()
-        self._set_mode_status(f"多选 · 已选 {len(self._checked)} 行，拖动连续勾选")
-
-    def _table_release(self, event) -> None:
-        if event.button() != Qt.LeftButton:
-            return
-        self._long_press.stop()
-        self.lines_table.viewport().setCursor(Qt.ArrowCursor)
-        if not self._pressing:
-            return
-        row = self._press_row
-        moved = self._press_moved
-        used = self._press_used or self._long_press_used or self._paint_active
-        if not moved and not used and row >= 0 and self._press_col != 0:
-            if 0 <= row < len(self._line_rows):
-                rec = self._line_rows[row]
-                self._set_current_row(row)
-                self.player.seek_preview(int(rec["start"]))
-        self._pressing = False
-        self._paint_active = False
-        self._last_paint_row = -1
+    # ------------------------------------------------------------------ 表格信号
+    def _on_table_current_row_changed(self, row: int) -> None:
+        self._current_row = row if 0 <= row < len(self._line_rows) else None
         self._update_row_info()
 
-    def _on_line_double_clicked(self, row: int, column: int) -> None:
-        if self._mode != MODE_ROWS or column == 0 or self._skip_double:
-            return
-        if self._long_press_used or not (0 <= row < len(self._line_rows)):
+    def _on_table_row_activated(self, row: int) -> None:
+        if 0 <= row < len(self._line_rows):
+            rec = self._line_rows[row]
+            self._current_row = row
+            self.player.seek_preview(int(rec["start"]))
+            self.lines_table.set_playhead_ms(int(rec["start"]))
+            self._update_row_info()
+
+    def _on_table_selection_changed(self, rows: list) -> None:
+        self._checked = {int(r) for r in rows if 0 <= int(r) < len(self._line_rows)}
+        self._sync_selection_ui()
+
+    def _on_table_long_press_changed(self, active: bool) -> None:
+        if active and self._mode == MODE_ROWS:
+            self._set_mode_status(f"多选 · 已选 {len(self._checked)} 行，拖动连续勾选")
+        else:
+            self._sync_selection_ui()
+
+    def _on_line_double_clicked(self, row: int) -> None:
+        if self._mode != MODE_ROWS or not (0 <= row < len(self._line_rows)):
             return
         self._set_current_row(row)
         rec = self._line_rows[row]
@@ -1598,7 +1271,7 @@ class TemplatePage(QWidget):
         self._mode = mode
         self.mode_bar.set_current("歌手标注模式" if mode == MODE_SINGERS else "行模式")
         self.body_stack.setCurrentIndex(1 if mode == MODE_SINGERS else 0)
-        self.lines_table.viewport().setCursor(Qt.ArrowCursor)
+        self.lines_table.stop_interaction()
         if mode == MODE_SINGERS:
             self.font_box.show()
             self.align_bar.show()
@@ -2032,11 +1705,11 @@ class TemplatePage(QWidget):
 
     # ------------------------------------------------------------ 播放同步
     def _on_player_position(self, ms: int) -> None:
-        if self._mode != MODE_SINGERS or not hasattr(self, "ruby_view"):
-            return
         if not self.isVisible():
             return
-        self.ruby_view.set_position(ms)
+        self.lines_table.set_playhead_ms(ms)
+        if self._mode == MODE_SINGERS and hasattr(self, "ruby_view"):
+            self.ruby_view.set_position(ms)
 
     def _on_ruby_current_line(self, row: int) -> None:
         if self._mode != MODE_SINGERS or row < 0:
@@ -2595,6 +2268,18 @@ class TemplatePage(QWidget):
         menu = QMenu(self)
         act_change = menu.addAction("更改歌手…")
         act_clear = menu.addAction("清除标注")
+        move_targets: list[tuple[object, str]] = []
+        act_new_group = None
+        act_dup = None
+        act_del = None
+        group_indices = self._group_target_indices(source)
+        if group_indices:
+            menu.addSeparator()
+            sub = menu.addMenu(f"转移到分组（{len(group_indices)} 行）")
+            move_targets, act_new_group = self._populate_move_group_menu(sub)
+            act_dup = menu.addAction("重复行")
+            menu.addSeparator()
+            act_del = menu.addAction(f"删除行（{len(group_indices)} 行）")
         chosen = menu.exec(global_pos)
         if chosen is act_change:
             records = singers.project_singers(self.project)
@@ -2603,12 +2288,139 @@ class TemplatePage(QWidget):
                 self._apply_names_to_targets(dlg.result_names, source=source)
         elif chosen is act_clear:
             self._apply_names_to_targets([], source=source)
+        elif act_new_group is not None and chosen is act_new_group:
+            self._prompt_and_move_to_new_group(group_indices)
+        elif act_dup is not None and chosen is act_dup:
+            self._duplicate_lines(group_indices)
+        elif act_del is not None and chosen is act_del:
+            self._delete_lines(group_indices)
+        else:
+            target_name = next((n for act, n in move_targets if act is chosen), "")
+            if target_name:
+                self._move_lines_to_group(group_indices, target_name)
 
-    def _table_context_menu(self, pos: QPoint, global_pos) -> None:
-        index = self.lines_table.indexAt(pos)
-        if not index.isValid():
+    def _duplicate_lines(self, indices: list[int]) -> None:
+        if not self.project or not indices:
             return
-        row = index.row()
+        res = alignment.duplicate_lines(self.project, self._current_page_index(), indices)
+        cnt = int(res.get("duplicated", 0))
+        if cnt <= 0:
+            return
+        projects.save(self.project)
+        self.set_project(self.project)
+        self.groupsChanged.emit()
+        self.dataChanged.emit()
+        self.notified.emit(f"已重复 {cnt} 行")
+
+    def _delete_lines(self, indices: list[int]) -> None:
+        if not self.project or not indices:
+            return
+        res = alignment.delete_lines(self.project, self._current_page_index(), indices)
+        cnt = int(res.get("deleted", 0))
+        if cnt <= 0:
+            return
+        pages_after = (((self.project.get("artifacts") or {}).get("align") or {}).get("pages") or [])
+        self._current_track = min(self._current_track, max(0, len(pages_after) - 1))
+        projects.save(self.project)
+        self.set_project(self.project)
+        self.groupsChanged.emit()
+        self.dataChanged.emit()
+        removed = res.get("removed_empty_group")
+        msg = f"已删除 {cnt} 行"
+        if removed:
+            msg += f"（空分组「{removed}」已自动清理）"
+        self.notified.emit(msg)
+
+    def _current_page_index(self) -> int:
+        if self._tracks and 0 <= self._current_track < len(self._tracks):
+            return int(self._tracks[self._current_track].get("page", self._current_track))
+        return max(0, self._current_track)
+
+    def _group_target_indices(self, source: str | None = None) -> list[int]:
+        if source is None:
+            source = "ruby" if self._mode == MODE_SINGERS else "table"
+        if source == "ruby" and hasattr(self, "ruby_view"):
+            checked = sorted(self.ruby_view.checked_rows())
+            if checked:
+                return checked
+            unit_rows = sorted({
+                r for r, _u in self.ruby_view.selected_unit_pairs()
+                if 0 <= r < len(self._line_rows)
+            })
+            if unit_rows:
+                return unit_rows
+        rows = sorted(self._checked)
+        if rows:
+            return rows
+        if self._current_row is not None and 0 <= self._current_row < len(self._line_rows):
+            return [self._current_row]
+        return []
+
+    def _populate_move_group_menu(self, menu: QMenu) -> tuple[list[tuple[object, str]], object]:
+        targets: list[tuple[object, str]] = []
+        pages = ((self.project or {}).get("artifacts") or {}).get("align", {}).get("pages") or []
+        cur_idx = self._current_page_index()
+        cur_name = str(pages[cur_idx].get("name") or "") if 0 <= cur_idx < len(pages) else ""
+        for idx, page in enumerate(pages):
+            name = str(page.get("name") or f"页{idx + 1}")
+            if idx == cur_idx or name == cur_name:
+                continue
+            targets.append((menu.addAction(f"转移到「{name}」"), name))
+        if targets:
+            menu.addSeparator()
+        act_new = menu.addAction("＋ 新建分组…")
+        return targets, act_new
+
+    def _on_move_group_button(self) -> None:
+        if not self.project:
+            return
+        indices = self._group_target_indices()
+        if not indices:
+            self.notified.emit("请先勾选或选中要转移的歌词行")
+            return
+        menu = QMenu(self)
+        targets, act_new = self._populate_move_group_menu(menu)
+        pos = self.btn_move_group.mapToGlobal(self.btn_move_group.rect().bottomLeft())
+        chosen = menu.exec(pos)
+        if chosen is None:
+            return
+        if chosen is act_new:
+            self._prompt_and_move_to_new_group(indices)
+        else:
+            target_name = next((n for act, n in targets if act is chosen), "")
+            if target_name:
+                self._move_lines_to_group(indices, target_name)
+
+    def _prompt_and_move_to_new_group(self, indices: list[int]) -> None:
+        name, ok = dialogs.ask_text(
+            self, "新建分组", "请输入新分组名称（如：对唱 / 和声）：", "")
+        target_name = str(name or "").strip() if ok else ""
+        if target_name:
+            self._move_lines_to_group(indices, target_name)
+
+    def _move_lines_to_group(self, indices: list[int], target_name: str) -> None:
+        if not self.project:
+            return
+        result = alignment.move_lines_to_group(
+            self.project, self._current_page_index(), indices, target_name,
+            create_if_missing=True)
+        if not result.get("moved"):
+            return
+        pages_after = (((self.project.get("artifacts") or {}).get("align") or {}).get("pages") or [])
+        self._current_track = min(self._current_track, max(0, len(pages_after) - 1))
+        projects.save(self.project)
+        self.set_project(self.project)
+        self.groupsChanged.emit()
+        self.dataChanged.emit()
+        removed = result.get("removed_empty_group")
+        msg = f"已将 {result['moved']} 行转移到「{result['target_name']}」"
+        if removed:
+            msg += f"（空分组「{removed}」已自动清理）"
+        self.notified.emit(msg)
+
+    def _table_context_menu(self, row: int, global_pos) -> None:
+        if not (0 <= row < len(self._line_rows)):
+            return
         if row not in self._checked:
             self._set_current_row(row)
             self._set_selection({row})

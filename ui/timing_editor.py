@@ -10,9 +10,9 @@ from PySide6.QtCore import QEvent, QIODevice, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy,
-    QSlider, QStackedWidget, QTableWidget, QTableWidgetItem, QTextEdit,
-    QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QLineEdit, QMenu, QPlainTextEdit, QScrollArea,
+    QSizePolicy, QSlider, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from core import alignment, assfile, audio, settings, styles as style_lib, template
@@ -22,6 +22,9 @@ from .shift_times_dialog import (
     ShiftTimesDialog, apply_shift_times, target_line_indices,
 )
 
+from . import dialogs
+from .lyric_table import LyricLinesTable
+from .split_line_dialog import SplitLineKaraokeDialog
 from .theme import C
 from .timing_audio import (
     AudioLoadJob, HAS_MEDIA, PcmFeedDevice, QAudio, QAudioFormat,
@@ -105,6 +108,7 @@ def tokens_from_units(units: list[dict]) -> list[tuple[str, str]]:
 
 class TimingPage(QWidget):
     autosaveRequested = Signal(dict)
+    groupsChanged = Signal()
     notified = Signal(str)
     nextRequested = Signal()
     returnToAutoRequested = Signal()
@@ -411,6 +415,10 @@ class TimingPage(QWidget):
         self.btn_shift_times.setFixedHeight(32)
         self.btn_shift_times.setToolTip("批量延后或提前行开始/结束时间（Ctrl+I）")
         lt_lay.addWidget(self.btn_shift_times)
+        self.btn_move_group = button("转移到分组", "Secondary")
+        self.btn_move_group.setFixedHeight(32)
+        self.btn_move_group.setToolTip("将勾选（或选中）的行转移到其他歌词分组或新建分组")
+        lt_lay.addWidget(self.btn_move_group)
         lt_hint = QLabel("左键选起点 · 右键选终点 · 拖拽红/蓝边界可调时间，拖至边缘自动滚动 · Ctrl+I 平移时轴")
         lt_hint.setStyleSheet("color:#6E7480; font-size:12px;")
         lt_lay.addWidget(lt_hint)
@@ -428,37 +436,9 @@ class TimingPage(QWidget):
         lower.setSpacing(8)
         list_card = Card()
         list_card.v.setContentsMargins(16, 10, 16, 12)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["#", "开始", "结束", "文本"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.setFrameShape(QFrame.NoFrame)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setSelectionMode(QTableWidget.ExtendedSelection)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.verticalHeader().setDefaultSectionSize(26)
-        self.table.horizontalHeader().setHighlightSections(False)
-        self.table.horizontalHeader().setSectionsClickable(False)
-        self.table.setStyleSheet(
-            "QTableWidget { background: transparent; border: none;"
-            " alternate-background-color: #F7F8FA; font-size: 11.5px; }"
-            "QHeaderView::section { background: transparent; border: none;"
-            " border-bottom: 1px solid #EDEFF3; color: #8A909B;"
-            " font-size: 10.5px; padding: 3px 5px; }"
-            "QTableWidget::item { padding: 1px 5px; border: none; }"
-            "QTableWidget::item:selected { background: #E6F0FF; color: #1E2430; }")
-        for col in range(4):
-            item = self.table.horizontalHeaderItem(col)
-            if item is not None:
-                item.setTextAlignment(Qt.AlignCenter if col < 3
-                                      else (Qt.AlignLeft | Qt.AlignVCenter))
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        for col in range(3):
-            self.table.horizontalHeader().setSectionResizeMode(
-                col, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setMinimumSectionSize(34)
-        self.table.setMinimumHeight(150)
+        self.table = LyricLinesTable(show_actor=False, parent=self)
+        self.table.setToolTip(
+            "单击切行 · 双击滚动波形到该行时间 · 点击第 1 列或长按拖动可多选（用于平移时轴 / 转移分组）")
         list_card.v.addWidget(self.table)
         lower.addWidget(list_card, 6)
 
@@ -508,8 +488,8 @@ class TimingPage(QWidget):
     # ------------------------------------------------------------------ 接线
     def _wire(self) -> None:
         self.mode_seg.changed.connect(self._on_mode_changed)
-        self.table.itemSelectionChanged.connect(self._on_table_selection)
-        self.table.cellDoubleClicked.connect(self._on_table_double_clicked)
+        self.table.currentRowChanged.connect(self._on_table_current_row)
+        self.table.rowDoubleClicked.connect(self._on_table_double_clicked)
         self.btn_play.clicked.connect(self._toggle_play)
         self.btn_stop.clicked.connect(self._stop)
         self.btn_scroll_left.clicked.connect(lambda: self._pan_view(-1))
@@ -532,6 +512,8 @@ class TimingPage(QWidget):
         self.btn_undo.clicked.connect(self._undo_line)
         self.btn_redo.clicked.connect(self._redo_line)
         self.btn_shift_times.clicked.connect(self._open_shift_times)
+        self.btn_move_group.clicked.connect(self._on_move_group_button)
+        self.table.rowContextMenuRequested.connect(self._table_context_menu)
         self.btn_q.clicked.connect(self._play_q)
         self.btn_w.clicked.connect(self._play_w)
         self.btn_e.clicked.connect(self._play_e)
@@ -560,7 +542,8 @@ class TimingPage(QWidget):
                         ("Ctrl+I", self._open_shift_times),
                         ("Ctrl+Enter", lambda: self._commit(manual=True)),
                         ("Ctrl+Z", self._undo_line),
-                        ("Ctrl+Y", self._redo_line)):
+                        ("Ctrl+Y", self._redo_line),
+                        ("Ctrl+Delete", self._delete_selected_lines_shortcut)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
             sc.activated.connect(lambda f=fn: self._run_if_visible(f))
@@ -623,8 +606,7 @@ class TimingPage(QWidget):
         self._rebuild_tabs()
         self._sync_preview_font()
         if not same:
-            self.table.clearContents()
-            self.table.setRowCount(0)
+            self.table.clear_rows()
             self._table_page = -1
         self._pending_refresh = (0, 0, None, same)
         self._refresh_timer.start()
@@ -655,9 +637,7 @@ class TimingPage(QWidget):
             line_index = max(0, min(int(line_index), len(lines) - 1))
             self._select_table_row(line_index)
             self._select_line(line_index)
-            item = self.table.item(line_index, 0)
-            if item is not None:
-                self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+            self.table.set_current_row(line_index, scroll=True, emit=False)
         if unit_index is not None:
             self._reveal_unit(int(unit_index))
         self._update_wave_view()
@@ -922,9 +902,7 @@ class TimingPage(QWidget):
             line_index = max(0, min(int(line_index), len(lines) - 1))
             self._select_table_row(line_index)
             self._select_line(line_index)
-            item = self.table.item(line_index, 0)
-            if item is not None:
-                self.table.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+            self.table.set_current_row(line_index, scroll=True, emit=False)
         if unit_index is not None:
             self._reveal_unit(int(unit_index))
         self._update_wave_view()
@@ -1007,51 +985,335 @@ class TimingPage(QWidget):
     def _fill_table(self) -> None:
         page = self.current_page()
         lines = page.get("lines") if page else []
+        rows = [
+            {
+                "start": line["start"],
+                "end": line["end"],
+                "text": line.get("plain", ""),
+            }
+            for line in (lines or [])
+        ]
         self._syncing = True
-        self.table.setUpdatesEnabled(False)
         try:
-            self.table.clearContents()
-            self.table.setRowCount(len(lines or []))
-            for i, line in enumerate(lines or []):
-                values = (str(i + 1), format_time(line["start"]),
-                          format_time(line["end"]), line.get("plain", ""))
-                for col, value in enumerate(values):
-                    cell = QTableWidgetItem(str(value))
-                    if col < 3:
-                        cell.setTextAlignment(Qt.AlignCenter)
-                    self.table.setItem(i, col, cell)
+            self.table.set_rows(rows, format_time=format_time)
         finally:
-            self.table.setUpdatesEnabled(True)
-            for col in range(3):
-                self.table.resizeColumnToContents(col)
             self._syncing = False
             self._table_page = self.page_index
+
+    def _checked_table_rows(self) -> list[int]:
+        return self.table.checked_rows()
+
+    def _target_group_line_indices(self) -> list[int]:
+        checked = self.table.checked_rows()
+        if checked:
+            return checked
+        page = self.current_page()
+        lines = page.get("lines") if page else []
+        if 0 <= self.line_index < len(lines):
+            return [self.line_index]
+        return []
+
+    def _on_move_group_button(self) -> None:
+        pos = self.btn_move_group.mapToGlobal(self.btn_move_group.rect().bottomLeft())
+        self._open_move_group_menu(pos)
+
+    def _table_context_menu(self, row: int, global_pos) -> None:
+        if row >= 0 and not self.table.checked_rows():
+            self._select_table_row(row)
+            self._select_line(row)
+        indices = self._target_group_line_indices()
+        if not indices or not self.project or not self.artifact:
+            self.notified.emit("请先勾选或选中要操作的歌词行")
+            return
+        pages = self.artifact.get("pages") or []
+        cur_page = pages[self.page_index] if 0 <= self.page_index < len(pages) else {}
+        cur_name = str(cur_page.get("name") or "")
+        lines = cur_page.get("lines") or []
+        n_sel = len(indices)
+
+        menu = QMenu(self)
+        sub_move = menu.addMenu(f"转移到分组（{n_sel} 行）")
+        targets: list[tuple[object, str]] = []
+        for idx, page in enumerate(pages):
+            name = str(page.get("name") or f"页{idx + 1}")
+            if idx == self.page_index or name == cur_name:
+                continue
+            targets.append((sub_move.addAction(f"转移到「{name}」"), name))
+        if targets:
+            sub_move.addSeparator()
+        act_new = sub_move.addAction("＋ 新建分组…")
+
+        menu.addSeparator()
+        act_ins_before = menu.addAction("前插一行")
+        act_ins_after = menu.addAction("后插一行")
+        act_dup = menu.addAction("重复行")
+
+        can_split = (
+            n_sel == 1
+            and 0 <= indices[0] < len(lines)
+            and len(alignment.k_unit_groups(lines[indices[0]].get("units") or [])) >= 2
+        )
+        act_split = menu.addAction("按 K 音节分割行…")
+        act_split.setEnabled(can_split)
+
+        act_merge = menu.addAction("合并行（卡拉OK）")
+        act_merge.setEnabled(n_sel >= 2)
+
+        sub_cont = menu.addMenu("使时轴连续")
+        sub_cont.setEnabled(n_sel >= 2)
+        act_cont_end = sub_cont.addAction("更改结束时间")
+        act_cont_start = sub_cont.addAction("更改开始时间")
+
+        menu.addSeparator()
+        act_del = menu.addAction(f"删除行（{n_sel} 行）\tCtrl+Delete")
+
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        if chosen is act_new:
+            name, ok = dialogs.ask_text(
+                self, "新建分组", "请输入新分组名称（如：对唱 / 和声）：", "")
+            target_name = str(name or "").strip() if ok else ""
+            if target_name:
+                self._move_lines_to_group(indices, target_name)
+        elif chosen is act_ins_before:
+            self._insert_line_rel(indices[0], after=False)
+        elif chosen is act_ins_after:
+            self._insert_line_rel(indices[-1], after=True)
+        elif chosen is act_dup:
+            self._duplicate_selected_lines(indices)
+        elif chosen is act_split:
+            self._split_selected_line_karaoke(indices[0])
+        elif chosen is act_merge:
+            self._merge_selected_lines_karaoke(indices)
+        elif chosen is act_cont_end:
+            self._make_selected_continuous(indices, mode="end")
+        elif chosen is act_cont_start:
+            self._make_selected_continuous(indices, mode="start")
+        elif chosen is act_del:
+            self._delete_selected_lines(indices)
+        else:
+            target_name = next((n for act, n in targets if act is chosen), "")
+            if target_name:
+                self._move_lines_to_group(indices, target_name)
+
+    def _delete_selected_lines_shortcut(self) -> None:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            return
+        indices = self._target_group_line_indices()
+        if indices:
+            self._delete_selected_lines(indices)
+
+    def _after_line_struct_change(self, *, focus_row: int | None = None,
+                                  message: str = "") -> None:
+        self.artifact = self.project["artifacts"]["align"]
+        pages = self.artifact.get("pages") or []
+        self.page_index = min(self.page_index, max(0, len(pages) - 1))
+        self._undo.clear()
+        self._redo.clear()
+        self._rebuild_tabs()
+        self._load_page(self.page_index)
+        if focus_row is not None and 0 <= self.page_index < len(pages):
+            lines = pages[self.page_index].get("lines") or []
+            if lines:
+                row = max(0, min(len(lines) - 1, int(focus_row)))
+                self._select_table_row(row)
+                self._select_line(row)
+        self._update_wave_view()
+        self.groupsChanged.emit()
+        if message:
+            self.notified.emit(message)
+
+    def _insert_line_rel(self, ref_idx: int, *, after: bool) -> None:
+        if not self.project or not self.artifact:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.insert_line(
+            self.project, self.page_index, ref_idx, after=after)
+        ins_idx = int(res.get("inserted_idx", -1))
+        if ins_idx < 0:
+            return
+        label = "下方" if after else "上方"
+        self._after_line_struct_change(focus_row=ins_idx, message=f"已在{label}插入新行")
+
+    def _duplicate_selected_lines(self, indices: list[int]) -> None:
+        if not self.project or not self.artifact or not indices:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.duplicate_lines(self.project, self.page_index, indices)
+        cnt = int(res.get("duplicated", 0))
+        if cnt <= 0:
+            return
+        inserted = res.get("inserted_indices") or []
+        focus = inserted[0] if inserted else None
+        self._after_line_struct_change(focus_row=focus, message=f"已重复 {cnt} 行")
+
+    def _delete_selected_lines(self, indices: list[int]) -> None:
+        if not self.project or not self.artifact or not indices:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.delete_lines(self.project, self.page_index, indices)
+        cnt = int(res.get("deleted", 0))
+        if cnt <= 0:
+            return
+        removed = res.get("removed_empty_group")
+        msg = f"已删除 {cnt} 行"
+        if removed:
+            msg += f"（空分组「{removed}」已自动清理）"
+        self._after_line_struct_change(focus_row=max(0, indices[0] - 1), message=msg)
+
+    def _merge_selected_lines_karaoke(self, indices: list[int]) -> None:
+        if not self.project or not self.artifact or len(indices) < 2:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.merge_lines_karaoke(self.project, self.page_index, indices)
+        cnt = int(res.get("merged", 0))
+        if cnt < 2:
+            return
+        target_idx = int(res.get("target_idx", indices[0]))
+        self._after_line_struct_change(
+            focus_row=target_idx, message=f"已按卡拉OK合并 {cnt} 行")
+
+    def _make_selected_continuous(self, indices: list[int], *, mode: str) -> None:
+        if not self.project or not self.artifact or len(indices) < 2:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.make_times_continuous(
+            self.project, self.page_index, indices, mode=mode)
+        adj = int(res.get("adjusted", 0))
+        if adj <= 0:
+            self.notified.emit("所选行时轴已连续，无需调整")
+            return
+        label = "结束时间" if mode == "end" else "开始时间"
+        self._after_line_struct_change(
+            focus_row=indices[0], message=f"已连续调整 {adj} 处{label}")
+
+    def _split_selected_line_karaoke(self, line_idx: int) -> None:
+        if not self.project or not self.artifact:
+            return
+        pages = self.artifact.get("pages") or []
+        if not (0 <= self.page_index < len(pages)):
+            return
+        lines = pages[self.page_index].get("lines") or []
+        if not (0 <= line_idx < len(lines)):
+            return
+        line = lines[line_idx]
+        cur_name = str(pages[self.page_index].get("name") or "")
+        lpages = ((self.project.get("lyrics") or {}).get("pages") or [])
+        lp_idx = alignment._match_page_by_name(lpages, cur_name, self.page_index)
+        base_trans = ""
+        if lp_idx is not None:
+            pairs = alignment.extract_effective_lines(
+                lpages[lp_idx].get("original") or "",
+                lpages[lp_idx].get("translation") or "",
+            )
+            if line_idx < len(pairs):
+                base_trans = pairs[line_idx][1]
+        playhead = int(self._anchor_ms) if self._playing else -1
+        dlg = SplitLineKaraokeDialog(
+            line,
+            translation=base_trans,
+            selected_unit=int(self.selected_unit) if line_idx == self.line_index else -1,
+            playhead_ms=playhead,
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+        cuts = dlg.result_cuts()
+        if not cuts:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        res = alignment.split_line_by_k_units(
+            self.project,
+            self.page_index,
+            line_idx,
+            cuts,
+            translations=dlg.result_translations(),
+            trim_boundary_blanks=dlg.trim_boundary_blanks(),
+        )
+        created = int(res.get("created", 0))
+        if created < 2:
+            return
+        self._after_line_struct_change(
+            focus_row=line_idx, message=f"已按 K 音节分割为 {created} 行")
+
+    def _open_move_group_menu(self, global_pos) -> None:
+        indices = self._target_group_line_indices()
+        if not indices or not self.project or not self.artifact:
+            self.notified.emit("请先勾选或选中要转移的歌词行")
+            return
+        pages = self.artifact.get("pages") or []
+        cur_name = str(pages[self.page_index].get("name") or "") if 0 <= self.page_index < len(pages) else ""
+        menu = QMenu(self)
+        targets: list[tuple[object, str]] = []
+        for idx, page in enumerate(pages):
+            name = str(page.get("name") or f"页{idx + 1}")
+            if idx == self.page_index or name == cur_name:
+                continue
+            targets.append((menu.addAction(f"转移到「{name}」（{len(indices)} 行）"), name))
+        if targets:
+            menu.addSeparator()
+        act_new = menu.addAction("＋ 新建分组…")
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        if chosen is act_new:
+            name, ok = dialogs.ask_text(
+                self, "新建分组", "请输入新分组名称（如：对唱 / 和声）：", "")
+            target_name = str(name or "").strip() if ok else ""
+            if not target_name:
+                return
+        else:
+            target_name = next((n for act, n in targets if act is chosen), "")
+            if not target_name:
+                return
+        self._move_lines_to_group(indices, target_name)
+
+    def _move_lines_to_group(self, indices: list[int], target_name: str) -> None:
+        if not self.project:
+            return
+        self.project.setdefault("artifacts", {})["align"] = self.artifact
+        result = alignment.move_lines_to_group(
+            self.project, self.page_index, indices, target_name,
+            create_if_missing=True)
+        if not result.get("moved"):
+            return
+        self.artifact = self.project["artifacts"]["align"]
+        self.page_index = min(
+            self.page_index, max(0, len(self.artifact.get("pages") or []) - 1))
+        self._undo.clear()
+        self._redo.clear()
+        self._rebuild_tabs()
+        self._load_page(self.page_index)
+        self._update_wave_view()
+        self.groupsChanged.emit()
+        removed = result.get("removed_empty_group")
+        msg = f"已将 {result['moved']} 行转移到「{result['target_name']}」"
+        if removed:
+            msg += f"（空分组「{removed}」已自动清理）"
+        self.notified.emit(msg)
 
     def _select_table_row(self, index: int) -> None:
         self._syncing = True
         try:
-            self.table.selectRow(index)
+            self.table.set_current_row(index, emit=False)
         finally:
             self._syncing = False
 
     def _selected_row_indices(self) -> list[int]:
-        sm = self.table.selectionModel()
-        if sm is None:
+        checked = self.table.checked_rows()
+        if checked:
+            return checked
+        if 0 <= self.line_index < self.table.rowCount():
             return [self.line_index]
-        rows = sorted({r.row() for r in sm.selectedRows()})
-        return rows if rows else [self.line_index]
+        return [0]
 
-    def _on_table_selection(self) -> None:
+    def _on_table_current_row(self, row: int) -> None:
         if self._syncing:
             return
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            return
-        row_set = {r.row() for r in rows}
-        cur = self.table.currentRow()
-        target = cur if cur in row_set else rows[0].row()
-        if target != self.line_index or len(row_set) == 1:
-            self._select_line(target)
+        if 0 <= row < self.table.rowCount():
+            self._select_line(row)
 
     def _on_table_double_clicked(self, row: int, _col: int = 0) -> None:
         page = self.current_page()
@@ -1090,6 +1352,7 @@ class TimingPage(QWidget):
             self._stop(reset_ui=False)
         self._draft_start = None
         self._draft_end = None
+        self.table.set_draft_range(None)
         page = self.current_page()
         if not page or not page.get("lines"):
             return
@@ -1554,19 +1817,15 @@ class TimingPage(QWidget):
         if not page or row >= self.table.rowCount():
             return
         line = page["lines"][row]
-        values = (str(row + 1), format_time(line["start"]),
-                  format_time(line["end"]), line.get("plain", ""))
         self._syncing = True
         try:
-            for col, text in enumerate(values):
-                item = self.table.item(row, col)
-                if item is None:
-                    item = QTableWidgetItem(str(text))
-                    if col < 3:
-                        item.setTextAlignment(Qt.AlignCenter)
-                    self.table.setItem(row, col, item)
-                else:
-                    item.setText(str(text))
+            self.table.update_row(
+                row,
+                start=line["start"],
+                end=line["end"],
+                text=line.get("plain", ""),
+                format_time=format_time,
+            )
         finally:
             self._syncing = False
 
@@ -1595,6 +1854,7 @@ class TimingPage(QWidget):
         )
         self._draft_start = None
         self._draft_end = None
+        self.table.set_draft_range(None)
         if not self._playing:
             self._sync_idle_playhead(orig_s)
 
@@ -1891,6 +2151,7 @@ class TimingPage(QWidget):
         self.wave.show_playhead = True
         self.wave.set_playhead(pos)
         self.preview.set_position(pos)
+        self.table.set_playhead_ms(pos)
         started = self._start_pcm(pos, end_val)
         if started:
             if self.player is not None:
@@ -2021,6 +2282,7 @@ class TimingPage(QWidget):
         self.tap_bounds = []
         self._set_playing(False)
         self._pos_timer.stop()
+        self.table.set_playhead_ms(None)
         self._stop_pcm(flush=True)
         if self.player is not None:
             self.player.stop()
@@ -2066,6 +2328,7 @@ class TimingPage(QWidget):
                 self._seek_pcm_playback(start, end)
                 self.wave.set_playhead(start)
                 self.preview.set_position(start)
+                self.table.set_playhead_ms(start)
                 self.status_hint.setText("已从新的起点重播")
                 return
             if self._pcm_feed is not None:
@@ -2081,6 +2344,7 @@ class TimingPage(QWidget):
                 self._anchor_t = time.monotonic()
                 self.wave.set_playhead(start)
                 self.preview.set_position(start)
+                self.table.set_playhead_ms(start)
             if self._now_playhead() >= end:
                 self._handle_playback_end()
 
@@ -2099,6 +2363,7 @@ class TimingPage(QWidget):
         self.tap_bounds = []
         self._set_playing(False)
         self._pos_timer.stop()
+        self.table.set_playhead_ms(None)
         if was_tapping:
             self._restore_aborted_tap_ui()
         self._sync_idle_playhead()
@@ -2118,6 +2383,7 @@ class TimingPage(QWidget):
         self.wave.show_playhead = True
         self.wave.set_playhead(start)
         self.preview.set_position(start)
+        self.table.set_playhead_ms(start)
 
     def _toggle_loop(self, on: bool | None = None) -> None:
         if on is None:
@@ -2142,6 +2408,7 @@ class TimingPage(QWidget):
             return
         self.wave.set_playhead(pos)
         self.preview.set_position(pos)
+        self.table.set_playhead_ms(pos)
 
     def _now_playhead(self) -> int:
         if self._playing and self._pcm_playing:
@@ -2196,9 +2463,11 @@ class TimingPage(QWidget):
             alignment.refresh_plain(line)
             self.committed_units = copy.deepcopy(clean_units)
             self._sync_row(self.line_index)
+            self.table.set_draft_range(None)
         else:
             self._draft_start = start
             self._draft_end = end
+            self.table.set_draft_range(self.line_index, start, end)
         self.draft_units = copy.deepcopy(clean_units)
         bar_committed = (commit if update_committed_bar is None
                          else bool(update_committed_bar))
@@ -2537,7 +2806,9 @@ class TimingPage(QWidget):
         if not page or not page.get("lines"):
             return
         idx = max(0, min(self.line_index + delta, len(page["lines"]) - 1))
-        self.table.selectRow(idx)
+        self._select_table_row(idx)
+        self._select_line(idx)
+        self.table.set_current_row(idx, scroll=True, emit=False)
 
     def eventFilter(self, obj, event):  # noqa: N802
         if not self.isVisible() or not self.isEnabled():
