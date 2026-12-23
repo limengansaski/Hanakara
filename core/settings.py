@@ -66,7 +66,7 @@ DEFAULT_STYLE_GROUPS = {
     "主词": {
         "mode": "dual",
         "styles": ["K1", "K2"],
-        "no_trans_styles": [],
+        "no_trans_styles": ["K1无翻译", "K2无翻译"],
         "trans_styles": ["K1翻译", "K2翻译"],
         "countdown": True,
     },
@@ -312,9 +312,27 @@ def resolve_style_group(group_name: str = "", page_index: int = 0,
     fb = DEFAULT_STYLE_GROUPS.get(gname, DEFAULT_STYLE_GROUPS["主词"])
     resolved = normalize_style_group(groups.get(gname), fb)
     resolved["style_group"] = gname
-    if not with_translation and resolved.get("no_trans_styles"):
-        resolved["styles"] = list(resolved["no_trans_styles"])
-        resolved["trans_styles"] = []
+    if not with_translation:
+        nt = list(resolved.get("no_trans_styles") or [])
+        if not nt and fb.get("no_trans_styles") and resolved.get("styles") == fb.get("styles"):
+            nt = list(fb["no_trans_styles"])
+        if not nt and resolved.get("styles"):
+            try:
+                from . import styles as style_lib
+                existing_names = {
+                    str(item.get("Name") or "")
+                    for lib_name in style_lib.list_libraries()
+                    for item in (style_lib.load_library(lib_name) or [])
+                    if isinstance(item, dict)
+                }
+                candidates = [f"{s}无翻译" for s in resolved["styles"]]
+                if all(c in existing_names for c in candidates):
+                    nt = candidates
+            except Exception:  # noqa: BLE001
+                pass
+        if nt:
+            resolved["styles"] = nt
+            resolved["trans_styles"] = []
     return resolved
 
 

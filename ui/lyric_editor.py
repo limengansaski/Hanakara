@@ -362,8 +362,7 @@ class LyricEditorPage(QWidget):
         card = Card()
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.source_switch = Segmented(["在线", "本地"], "在线")
-        self.source_switch.setFixedHeight(34)
+        self.source_switch = Segmented(["在线", "本地"], "在线", size="md")
         self.source_switch.setAccessibleName("LyricEditorPage.SourceSwitch")
         self.source_switch.changed.connect(self._set_source_mode)
         row.addWidget(self.source_switch)
@@ -399,35 +398,21 @@ class LyricEditorPage(QWidget):
     def _build_lyrics_card(self) -> Card:
         card = Card("歌词")
 
-        self.language_switch = Segmented(["单语", "双语"], "双语")
+        self.language_switch = Segmented(["单语", "双语"], "双语", size="sm")
         self.language_switch.setAccessibleName("LyricEditorPage.LanguageSwitch")
         self.language_switch.changed.connect(self._set_language_mode)
-        self.mode_switch = Segmented(["详细", "友好"], "详细")
+        self.mode_switch = Segmented(["详细", "友好"], "详细", size="sm")
         self.mode_switch.setAccessibleName("LyricEditorPage.ViewModeSwitch")
         self.mode_switch.changed.connect(self._set_view_mode)
         card.head.addWidget(self.language_switch)
         card.head.addWidget(self.mode_switch)
 
-        track = QFrame()
-        track.setObjectName("TabTrack")
-        track_lay = QHBoxLayout(track)
-        track_lay.setContentsMargins(3, 3, 3, 3)
-        track_lay.setSpacing(3)
-        self.tabs = QTabBar()
+        self.tabs = Segmented(["主词"], "主词", size="md")
         self.tabs.setObjectName("LyricEditorPage.PageTabs")
-        self.tabs.setExpanding(False)
-        self.tabs.setMovable(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setUsesScrollButtons(False)
-        self.tabs.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self.tabs.setElideMode(Qt.ElideRight)
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-        track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
-
-        track.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self.tab_track = track
+        self.tabs.indexChanged.connect(self._on_tab_changed)
+        self.tab_track = self.tabs
         self.tab_track.setVisible(False)
-        card.v.addWidget(track, 0, Qt.AlignHCenter)
+        card.v.addWidget(self.tabs, 0, Qt.AlignHCenter)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -748,11 +733,11 @@ class LyricEditorPage(QWidget):
                  translation: str = "", combined: str = "") -> None:
         self.pages.append({"name": name, "original": original,
                            "translation": translation, "combined": combined})
-        self.tabs.blockSignals(True)
-        self.tabs.addTab(name)
-        self.tabs.blockSignals(False)
         index = len(self.pages) - 1
-        self.tabs.setCurrentIndex(index)
+        self.tabs.blockSignals(True)
+        self.tabs.set_items([p["name"] for p in self.pages], name)
+        self.tabs.set_current_index(index)
+        self.tabs.blockSignals(False)
         self.page_index = index
         self._load_page(index)
         self._sync_tab_track_visibility()
@@ -786,10 +771,6 @@ class LyricEditorPage(QWidget):
 
     def set_pages(self, pages: list[dict]) -> None:
         self.pages = []
-        self.tabs.blockSignals(True)
-        while self.tabs.count():
-            self.tabs.removeTab(0)
-        self.tabs.blockSignals(False)
         for page in pages or []:
             rec: dict = {
                 "name": page.get("name") or "主词",
@@ -806,11 +787,10 @@ class LyricEditorPage(QWidget):
         # 第一页固定叫「主词」，且不可删除 / 重命名
         self.pages[0]["name"] = "主词"
         self.tabs.blockSignals(True)
-        for page in self.pages:
-            self.tabs.addTab(page["name"])
+        self.tabs.set_items([p["name"] for p in self.pages], self.pages[0]["name"])
+        self.tabs.set_current_index(0)
         self.tabs.blockSignals(False)
         self.page_index = 0
-        self.tabs.setCurrentIndex(0)
         self._load_page(0)
         self._sync_tab_track_visibility()
 

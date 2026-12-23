@@ -453,7 +453,10 @@ def unbound_nonempty_pages(project: dict | None,
 
 def project_track_bindings(project: dict | None,
                            bindings: dict | None = None) -> list[dict]:
-    trans_cfg = ((project or {}).get("template_params") or {}).get("translation")
+    proj = project or {}
+    trans_cfg = proj.get("translation")
+    if not isinstance(trans_cfg, dict) or "enabled" not in trans_cfg:
+        trans_cfg = (proj.get("template_params") or {}).get("translation")
     with_trans = bool(trans_cfg.get("enabled", True)) if isinstance(trans_cfg, dict) else True
     out: list[dict] = []
     if bindings is not None:
@@ -966,8 +969,9 @@ def _ensure_bound_styles(doc: assfile.AssFile,
     for name in sorted(main_styles):
         if not name or name in existing:
             continue
-        if main_base is not None:
-            doc.styles.append(main_base.clone(name))
+        base = (doc.style(name[:-3]) if name.endswith("无翻译") else None) or main_base
+        if base is not None:
+            doc.styles.append(base.clone(name))
             existing.add(name)
             added.append(name)
     for name in sorted(trans_styles):

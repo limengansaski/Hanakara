@@ -332,8 +332,8 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertIn('["Mori Calliope"]="&H400DC9&"', merged_comments)
                 self.assertIn('["22/7"]="&H112233&"', merged_comments)
                 self.assertNotIn("未出场歌手", merged_comments)
-                # style_table 只保留实际用到的 K1，不含未用到的 K2/K3/标题/进度
-                self.assertIn('remember("style_table", {["K1"]=true})', merged_comments)
+                # 关闭翻译时，主词自动切到无翻译样式 K1无翻译，不含未用到的 K2/K3/标题/进度
+                self.assertIn('remember("style_table", {["K1无翻译"]=true})', merged_comments)
                 # 未开启倒计时/翻译/播放器/入场渐变时，连同辅助函数与 fxgroup 判断一并裁剪
                 self.assertNotIn("trans_style_table", merged_comments)
                 self.assertNotIn("fxgroup.trans", merged_comments)
@@ -348,7 +348,7 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertNotIn("sweep", names)
                 self.assertNotIn("sweep_furigana", names)
                 style_names = {st.name for st in merged_doc.styles}
-                self.assertIn("K1", style_names)
+                self.assertIn("K1无翻译", style_names)
                 self.assertNotIn("K3", style_names)
                 self.assertNotIn("标题", style_names)
 
@@ -1693,6 +1693,77 @@ class LineOpsCoreTests(unittest.TestCase):
         self.assertEqual(lines[0]["plain"], "薄")
         self.assertEqual(lines[1]["plain"], "紅")
         self.assertEqual(proj["manual_anchors"], {"0:2": 4000})
+
+
+class NoTranslationStyleFallbackTests(unittest.TestCase):
+    def test_default_and_legacy_main_group_resolve_no_trans_styles(self) -> None:
+        from core import settings
+
+        self.assertEqual(
+            settings.DEFAULT_STYLE_GROUPS["主词"]["no_trans_styles"],
+            ["K1无翻译", "K2无翻译"],
+        )
+        legacy_groups = {
+            "主词": {
+                "mode": "dual",
+                "styles": ["K1", "K2"],
+                "no_trans_styles": [],
+                "trans_styles": ["K1翻译", "K2翻译"],
+                "countdown": True,
+            },
+        }
+        resolved = settings.resolve_style_group(
+            "主词", 0, legacy_groups, with_translation=False)
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["styles"], ["K1无翻译", "K2无翻译"])
+        self.assertEqual(resolved["trans_styles"], [])
+
+    def test_project_track_bindings_respects_project_translation_disabled(self) -> None:
+        from core import settings, template
+
+        legacy_cfg = {
+            "style_groups": {
+                "主词": {
+                    "mode": "dual",
+                    "styles": ["K1", "K2"],
+                    "no_trans_styles": [],
+                    "trans_styles": ["K1翻译", "K2翻译"],
+                    "countdown": True,
+                },
+            },
+        }
+        proj = {
+            "translation": {"enabled": False},
+            "lyrics": {"pages": [{"name": "主词", "original": "A"}]},
+        }
+        with mock.patch.object(settings, "load", return_value=legacy_cfg):
+            bindings = template.project_track_bindings(proj)
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(bindings[0]["styles"], ["K1无翻译", "K2无翻译"])
+        self.assertEqual(bindings[0]["trans_styles"], [])
+
+    def test_template_no_trans_styles_and_clone_matching_base(self) -> None:
+        from core import alignment, assfile, template
+
+        tpl = assfile.load(alignment.TEMPLATE)
+        k1_nt = tpl.style("K1无翻译")
+        k2_nt = tpl.style("K2无翻译")
+        self.assertIsNotNone(k1_nt)
+        self.assertIsNotNone(k2_nt)
+        self.assertEqual((k1_nt.values["Alignment"], k1_nt.values["MarginV"], k1_nt.values["Fontsize"]),
+                         ("1", "220", "125"))
+        self.assertEqual((k2_nt.values["Alignment"], k2_nt.values["MarginV"], k2_nt.values["Fontsize"]),
+                         ("3", "40", "125"))
+
+        # 当文档缺少 K2无翻译 时，应从 K2 克隆而非 K1
+        doc = assfile.AssFile()
+        doc.styles = [tpl.style("K1").clone("K1"), tpl.style("K2").clone("K2")]
+        added = template._ensure_bound_styles(doc, {"K2无翻译"}, set(), lambda _m: None)
+        self.assertEqual(added, ["K2无翻译"])
+        cloned = doc.style("K2无翻译")
+        self.assertIsNotNone(cloned)
+        self.assertEqual(cloned.values["Alignment"], "3")
+        self.assertEqual(cloned.values["MarginR"], "340")
 
 
 if __name__ == "__main__":

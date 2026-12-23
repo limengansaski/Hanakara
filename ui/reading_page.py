@@ -512,21 +512,10 @@ class ReadingPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
-        track = QFrame()
-        track.setObjectName("TabTrack")
-        track_lay = QHBoxLayout(track)
-        track_lay.setContentsMargins(4, 4, 4, 4)
-        track_lay.setSpacing(4)
-        self.tabs = QTabBar()
+        self.tabs = Segmented(["主词"], "主词", size="md")
         self.tabs.setObjectName("ReadingPage.PageTabs")
-        self.tabs.setExpanding(False)
-        self.tabs.setDrawBase(False)
-        self.tabs.setUsesScrollButtons(False)
-        self.tabs.setElideMode(Qt.ElideRight)
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-        track_lay.addWidget(self.tabs, 0, Qt.AlignVCenter)
-        track_lay.addStretch(1)
-        root.addWidget(track, 0, Qt.AlignLeft)
+        self.tabs.indexChanged.connect(self._on_tab_changed)
+        root.addWidget(self.tabs, 0, Qt.AlignLeft)
 
         columns = QHBoxLayout()
         columns.setSpacing(12)
@@ -556,7 +545,7 @@ class ReadingPage(QWidget):
         card = Card("注音方式")
         row = QHBoxLayout()
         self._mode = "online" if self._config.get("reading_mode") == "online" else "local"
-        self.mode_seg = Segmented(["本地", "在线"], "在线" if self._mode == "online" else "本地")
+        self.mode_seg = Segmented(["本地", "在线"], "在线" if self._mode == "online" else "本地", size="md")
         self.mode_seg.changed.connect(self._on_mode_changed)
         row.addWidget(self.mode_seg)
         row.addStretch(1)
@@ -668,11 +657,12 @@ class ReadingPage(QWidget):
         card = Card("注音结果")
         self.align_seg = Segmented(
             [label for _, label in PREVIEW_ALIGNS],
-            dict(PREVIEW_ALIGNS)[self._preview_align])
+            dict(PREVIEW_ALIGNS)[self._preview_align],
+            size="sm")
         self.align_seg.changed.connect(self._on_preview_align_changed)
         self.align_seg.hide()
         card.head.addWidget(self.align_seg)
-        self.view_seg = Segmented(["详细", "友好", "预渲染"], "详细")
+        self.view_seg = Segmented(["详细", "友好", "预渲染"], "详细", size="sm")
         self.view_seg.changed.connect(self._on_view_mode_changed)
         card.head.addWidget(self.view_seg)
         self.result_frame = EditorFrame("注音结果会出现在这里。")
@@ -757,13 +747,12 @@ class ReadingPage(QWidget):
         self._load_current()
 
     def _rebuild_tabs(self) -> None:
+        names = [page["name"] for page in self.pages] or ["主词"]
+        cur_name = names[self.current] if 0 <= self.current < len(names) else names[0]
         self.tabs.blockSignals(True)
-        while self.tabs.count():
-            self.tabs.removeTab(0)
-        for page in self.pages:
-            self.tabs.addTab(page["name"])
+        self.tabs.set_items(names, cur_name)
+        self.tabs.set_current_index(self.current)
         self.tabs.blockSignals(False)
-        self.tabs.setCurrentIndex(self.current)
 
     def _load_current(self) -> None:
         if not self.pages:

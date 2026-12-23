@@ -1,6 +1,8 @@
 """Miuix 风格基础控件。"""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
@@ -43,6 +45,7 @@ class PillButton(QPushButton):
         # bg, fg, border, hover, pressed, disabled_bg, disabled_fg
         "primary": ("#3482FF", "#FFFFFF", None, "#2A72E8", "#2364D2", "#E4E8F0", "#A7AFBE"),
         "secondary": ("#F2F3F5", "#2A2F3A", None, "#E9EBEF", "#E0E3E9", "#F5F6F9", "#B3B9C4"),
+        "danger": ("#EF555B", "#FFFFFF", None, "#DC4349", "#C93A3F", "#F5D7D8", "#FFFFFF"),
         "ghost": (None, "#5F6673", None, "#F0F1F4", "#E6E8ED", None, "#B3B9C4"),
         "window": (None, "#5F6673", None, "#EDEFF3", "#E2E5EB", None, "#C2C7D0"),
         "close": (None, "#5F6673", None, "#FDE7E7", "#F9D6D6", None, "#C2C7D0"),
@@ -65,10 +68,16 @@ class PillButton(QPushButton):
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         if kind in ("window", "close"):
             self.setFixedSize(28, 28)
-        elif kind in ("primary", "secondary"):
+        elif kind in ("primary", "secondary", "danger"):
             self.setMinimumHeight(36)
         else:
             self.setMinimumHeight(30)
+
+    def set_kind(self, kind: str) -> None:
+        k = kind.lower()
+        if k in self.KINDS and k != self.kind:
+            self.kind = k
+            self.update()
 
     def _on_hover_anim(self, val) -> None:
         self._hover_t = float(val)
@@ -96,7 +105,7 @@ class PillButton(QPushButton):
         if self.kind in ("window", "close"):
             return QSize(28, 28)
         fm = QFontMetrics(self.font())
-        pad = 44 if self.kind in ("primary", "secondary") else 24
+        pad = 44 if self.kind in ("primary", "secondary", "danger") else 24
         width = fm.horizontalAdvance(self.text()) + pad
         if self._icon:
             width += 22
@@ -212,8 +221,9 @@ class EditorFrame(QFrame):
     def show_gutter(self, lines: list[str]) -> None:
         fm = QFontMetrics(self.gutter.font())
         widest = max((fm.horizontalAdvance(line) for line in lines),
-                     default=fm.horizontalAdvance("00:00.00"))
-        self.gutter.setFixedWidth(max(40, widest + 2))
+                     default=fm.horizontalAdvance("00:00.000"))
+        margin = int(math.ceil(self.gutter.document().documentMargin() * 2))
+        self.gutter.setFixedWidth(max(44, widest + margin + 6))
         self.gutter.setPlainText("\n".join(lines))
         self.gutter.show()
         self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
@@ -434,11 +444,14 @@ class StepItem(QFrame):
 
 
 class Segmented(QFrame):
-    """HyperOS 3 分段选择器：自绘胶囊轨道 + 滑动白色选中药丸。"""
+    """HyperOS 3 通用分段/页签选择器：自绘胶囊轨道 + 滑动白色选中药丸。"""
+
+    SIZE_HEIGHTS = {"sm": 32, "md": 36}
 
     changed = Signal(str)
+    indexChanged = Signal(int)
 
-    def __init__(self, options: list[str], current: str):
+    def __init__(self, options: list[str], current: str, *, size: str = "md"):
         super().__init__()
         self.setObjectName("SegBox")
         self.setAttribute(Qt.WA_StyledBackground, False)
@@ -461,9 +474,9 @@ class Segmented(QFrame):
         self._pill_anim.valueChanged.connect(self._on_pill_anim)
         self.group.buttonToggled.connect(self._on_button_toggled)
         self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self._height = 38
+        self._height = self.SIZE_HEIGHTS.get(size, 36)
         self.set_items(options, current)
-        self.setFixedHeight(38)
+        self.setFixedHeight(self._height)
 
     # ------------------------------------------------------------ API
     def _apply_button_style(self, b: QPushButton, h: int) -> None:
@@ -512,9 +525,16 @@ class Segmented(QFrame):
             self.group.addButton(b, idx)
             if lay is not None:
                 lay.addWidget(b)
-            b.clicked.connect(lambda _=False, o=opt: self.changed.emit(o))
+            b.clicked.connect(lambda _=False, o=opt, i=idx: self._emit_selected(i, o))
         self.updateGeometry()
         self._snap_pill()
+
+    def _emit_selected(self, idx: int, text: str) -> None:
+        self.changed.emit(text)
+        self.indexChanged.emit(idx)
+
+    def set_size(self, size: str) -> None:
+        self.setFixedHeight(self.SIZE_HEIGHTS.get(size, 36))
 
     def button(self, text: str) -> QPushButton | None:
         for b in self.group.buttons():
@@ -522,9 +542,36 @@ class Segmented(QFrame):
                 return b
         return None
 
+    def count(self) -> int:
+        return len(self.group.buttons())
+
     def current(self) -> str:
         b = self.group.checkedButton()
         return b.text() if b is not None else ""
+
+    def current_index(self) -> int:
+        cid = self.group.checkedId()
+        return cid if cid >= 0 else 0
+
+    def set_current_index(self, index: int, *, emit: bool = False) -> bool:
+        btn = self.group.button(int(index))
+        if btn is None:
+            return False
+        btn.setChecked(True)
+        self._snap_pill()
+        if emit:
+            self._emit_selected(int(index), btn.text())
+        return True
+
+    def currentIndex(self) -> int:  # noqa: N802
+        return self.current_index()
+
+    def setCurrentIndex(self, index: int) -> None:  # noqa: N802
+        self.set_current_index(index, emit=False)
+
+    def tabText(self, index: int) -> str:  # noqa: N802
+        btn = self.group.button(int(index))
+        return btn.text() if btn is not None else ""
 
     def set_current(self, text: str, emit: bool = False) -> bool:
         for b in self.group.buttons():
@@ -532,7 +579,8 @@ class Segmented(QFrame):
                 b.setChecked(True)
                 self._snap_pill()
                 if emit:
-                    self.changed.emit(text)
+                    idx = self.group.id(b)
+                    self._emit_selected(idx, text)
                 return True
         return False
 
@@ -622,8 +670,8 @@ class Segmented(QFrame):
         p.setRenderHint(QPainter.Antialiasing)
         track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         tr = min(15.0, track.height() / 2.0)
-        p.setPen(QPen(QColor("#E5E8F0"), 0.8))
-        p.setBrush(QColor("#EEF0F5"))
+        p.setPen(QPen(QColor("#DFE3EC"), 0.8))
+        p.setBrush(QColor("#ECEFF4"))
         p.drawRoundedRect(track, tr, tr)
 
         checked = self.group.checkedButton()

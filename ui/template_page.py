@@ -390,14 +390,10 @@ class TemplatePage(QWidget):
             btn.setFixedHeight(30)
             row.addWidget(btn)
         row.addStretch(1)
-        self.btn_cancel = button("取消", "Ghost")
-        self.btn_cancel.setFixedHeight(28)
-        self.btn_cancel.hide()
-        self.btn_cancel.clicked.connect(self._cancel)
-        row.addWidget(self.btn_cancel)
         self.btn_run = button("应用模板", "Primary")
         self.btn_run.setFixedHeight(30)
-        self.btn_run.clicked.connect(self._run)
+        self.btn_run.setMinimumWidth(self.btn_run.sizeHint().width())
+        self.btn_run.clicked.connect(self._on_run_clicked)
         row.addWidget(self.btn_run)
         card.v.addLayout(row)
 
@@ -428,19 +424,17 @@ class TemplatePage(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.track_bar = Segmented(["主词"], "主词")
-        self.track_bar.setFixedHeight(30)
+        self.track_bar = Segmented(["主词"], "主词", size="md")
         self.track_bar.changed.connect(self._on_track_selected)
         head.addWidget(self.track_bar)
         self.btn_move_group = button("转移到分组", "Secondary")
-        self.btn_move_group.setFixedHeight(28)
+        self.btn_move_group.setFixedHeight(32)
         self.btn_move_group.setToolTip("将勾选（或选中）的行转移到其他歌词分组或新建分组")
         self.btn_move_group.clicked.connect(self._on_move_group_button)
         head.addWidget(self.btn_move_group)
         # 演唱者标注模式下的「原词 / 翻译」视图切换。
         head.addSpacing(8)
-        self.lang_bar = Segmented(["原词", "翻译"], "原词")
-        self.lang_bar.setFixedHeight(28)
+        self.lang_bar = Segmented(["原词", "翻译"], "原词", size="sm")
         self.btn_original, self.btn_translation = self.lang_bar.group.buttons()
         self.btn_original.setToolTip("显示原词逐字轴，带振假名，可按音节标注")
         self.btn_translation.setToolTip("显示当前轨对应的翻译原文，可逐字标注歌手")
@@ -476,14 +470,12 @@ class TemplatePage(QWidget):
         self.font_box.hide()
         head.addWidget(self.font_box)
         head.addSpacing(8)
-        self.align_bar = Segmented(["居左", "居中", "居右"], "居左")
-        self.align_bar.setFixedHeight(30)
+        self.align_bar = Segmented(["居左", "居中", "居右"], "居左", size="sm")
         self.align_bar.changed.connect(self._on_ruby_align_changed)
         self.align_bar.hide()
         head.addWidget(self.align_bar)
         head.addSpacing(10)
-        self.mode_bar = Segmented(["行模式", "歌手标注模式"], "行模式")
-        self.mode_bar.setFixedHeight(32)
+        self.mode_bar = Segmented(["行模式", "歌手标注模式"], "行模式", size="sm")
         self.mode_group = self.mode_bar.group
         self.mode_rows, self.mode_singers = self.mode_bar.group.buttons()
         self.mode_bar.changed.connect(
@@ -539,7 +531,7 @@ class TemplatePage(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addStretch(1)
-        self.tool_seg = Segmented(["翻译", "特效", "歌手"], "翻译")
+        self.tool_seg = Segmented(["翻译", "特效", "歌手"], "翻译", size="md")
         head.addWidget(self.tool_seg)
         panel.v.addLayout(head)
 
@@ -1025,7 +1017,12 @@ class TemplatePage(QWidget):
         project = self.project
         if not project:
             return []
-        pages = (alignment.build(project) or {}).get("pages") or []
+        built = alignment.build(project)
+        if built and built.get("pages"):
+            project.setdefault("artifacts", {})["align"] = built
+            pages = built["pages"]
+        else:
+            pages = []
         tracks = []
         for page_index, page in enumerate(pages):
             tracks.append({
@@ -1683,10 +1680,18 @@ class TemplatePage(QWidget):
                 if translation else (line.get("units") or []))
             rows.append({"line_index": line_index, "line_ref": line,
                          "units": units})
+        prev_scroll = (self.ruby_scroll.verticalScrollBar().value()
+                       if hasattr(self, "ruby_scroll") else None)
         self.ruby_view.set_model(rows, colors_map, default_color)
         position = (self.player.current_position()
                     if hasattr(self, "player") else 0)
-        self.ruby_view.set_position(position)
+        was_blocked = self.ruby_view.blockSignals(True)
+        try:
+            self.ruby_view.set_position(position)
+        finally:
+            self.ruby_view.blockSignals(was_blocked)
+        if prev_scroll is not None:
+            self.ruby_scroll.verticalScrollBar().setValue(prev_scroll)
 
     def _on_ruby_selection_changed(self) -> None:
         if self._mode != MODE_SINGERS or not hasattr(self, "ruby_view"):
@@ -2435,7 +2440,8 @@ class TemplatePage(QWidget):
             can_run = bool((self.project.get("artifacts") or {}).get("align"))
         if can_run and not self.template_path.is_file():
             can_run = False
-        self.btn_run.setEnabled(can_run)
+        if not self._running:
+            self.btn_run.setEnabled(can_run)
         self.btn_next.setEnabled(bool(self.result) and not self._running)
         self.btn_export.setEnabled(bool(self.project))
 
@@ -2509,11 +2515,18 @@ class TemplatePage(QWidget):
         job.finished.connect(lambda j=job: self._clear_job(j))
         job.start()
 
+    def _on_run_clicked(self) -> None:
+        if self._running:
+            self._cancel()
+        else:
+            self._run()
+
     def _cancel(self) -> None:
         if self.job is not None and self.job.isRunning():
             self.job.cancel()
             self.status_msg.setText("取消中…")
-            self.btn_cancel.setEnabled(False)
+            self.btn_run.setText("正在取消")
+            self.btn_run.setEnabled(False)
 
     def _clear_job(self, job=None) -> None:
         if job is not None and job is not self.job:
@@ -2526,10 +2539,13 @@ class TemplatePage(QWidget):
     def _set_running(self, running: bool) -> None:
         self._running = running
         self.progress.setVisible(running)
-        self.btn_run.setEnabled(not running)
-        self.btn_cancel.setVisible(running)
-        self.btn_cancel.setEnabled(running)
-        if not running:
+        if running:
+            self.btn_run.setText("取消应用")
+            self.btn_run.set_kind("danger")
+            self.btn_run.setEnabled(True)
+        else:
+            self.btn_run.setText("应用模板")
+            self.btn_run.set_kind("primary")
             self._refresh_run_state()
 
     def _on_progress(self, pct: int, msg: str, job=None, pid=None) -> None:

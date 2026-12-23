@@ -15,8 +15,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QStandardItemModel
 from PySide6.QtWidgets import (
-    QButtonGroup, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget,
+    QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from core import projects, render, separate, settings
@@ -171,8 +171,13 @@ class RenderPage(QWidget):
         body = QHBoxLayout()
         body.setSpacing(10)
         body.addWidget(self._build_left_card(), 6)
-        body.addWidget(self._build_preview_card(), 4)
-        body.addWidget(self._build_log_card(), 4)
+        right_col = QVBoxLayout()
+        right_col.setSpacing(10)
+        self.preview_card = self._build_preview_card()
+        self.log_card = self._build_log_card()
+        right_col.addWidget(self.preview_card, 5)
+        right_col.addWidget(self.log_card, 5)
+        body.addLayout(right_col, 5)
         root.addLayout(body, 1)
 
         bottom = QHBoxLayout()
@@ -464,15 +469,27 @@ class RenderPage(QWidget):
         bitrate.valueChanged.connect(lambda _v, k=kind: self._on_track_toggle(k))
         return box
 
-    # ------------------------------------------------------------ 中列：预览
+    # ------------------------------------------------------------ 右列上方：预览
     def _build_preview_card(self) -> Card:
         card = Card("输出预览")
         card.head.insertWidget(0, IconLabel("export", 17, C["accent"]))
+        self.preview_scroll = QScrollArea()
+        self.preview_scroll.setWidgetResizable(True)
+        self.preview_scroll.setFrameShape(QFrame.NoFrame)
+        self.preview_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        host = QWidget()
+        host.setStyleSheet("background: transparent;")
+        host_lay = QVBoxLayout(host)
+        host_lay.setContentsMargins(0, 0, 2, 0)
+        host_lay.setSpacing(0)
         self.preview_box = QVBoxLayout()
         self.preview_box.setContentsMargins(0, 2, 0, 0)
-        self.preview_box.setSpacing(14)
-        card.v.addLayout(self.preview_box)
-        card.v.addStretch(1)
+        self.preview_box.setSpacing(10)
+        host_lay.addLayout(self.preview_box)
+        host_lay.addStretch(1)
+        self.preview_scroll.setWidget(host)
+        card.v.addWidget(self.preview_scroll, 1)
         return card
 
     def _build_log_card(self) -> Card:

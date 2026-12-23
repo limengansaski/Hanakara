@@ -187,8 +187,8 @@ class AutoAlignPage(QWidget):
         self.engine_seg = Segmented(
             ["MiliKara", "FA-Kara"],
             "FA-Kara" if self.engine == "fa_kara" else "MiliKara",
+            size="md",
         )
-        self.engine_seg.setFixedHeight(28)
         self.engine_group = self.engine_seg.group
         self.btn_engine_mili, self.btn_engine_fa = self.engine_seg.group.buttons()
         self.engine_seg.changed.connect(
@@ -250,8 +250,7 @@ class AutoAlignPage(QWidget):
 
         page_row = QHBoxLayout()
         page_row.setSpacing(8)
-        self.page_bar = Segmented(["主词"], "主词")
-        self.page_bar.setFixedHeight(28)
+        self.page_bar = Segmented(["主词"], "主词", size="md")
         self.page_group = self.page_bar.group
         self.page_bar.changed.connect(self._on_page_tab_selected)
         page_row.addWidget(self.page_bar)
@@ -396,8 +395,7 @@ class AutoAlignPage(QWidget):
         head.addStretch(1)
         self.chip_issue_count = Chip("问题 0")
         head.addWidget(self.chip_issue_count)
-        self.issue_align_seg = Segmented(["居左", "居中", "居右"], "居中")
-        self.issue_align_seg.setFixedHeight(28)
+        self.issue_align_seg = Segmented(["居左", "居中", "居右"], "居中", size="sm")
         self.issue_align_seg.changed.connect(
             lambda lbl: self.issue_view.set_alignment(
                 {"居左": "left", "居中": "center", "居右": "right"}.get(lbl, "center")
@@ -405,8 +403,7 @@ class AutoAlignPage(QWidget):
         )
         self.issue_align_seg.hide()
         head.addWidget(self.issue_align_seg)
-        log_seg = Segmented(["日志", "查看问题音节"], "日志")
-        log_seg.setFixedHeight(28)
+        log_seg = Segmented(["日志", "查看问题音节"], "日志", size="sm")
         self.log_seg = log_seg
         self.log_group = log_seg.group
         self.btn_log_mode, self.btn_issue_mode = log_seg.group.buttons()

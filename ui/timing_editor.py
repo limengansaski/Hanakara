@@ -233,7 +233,7 @@ class TimingPage(QWidget):
         self.btn_apply_verbatim.clicked.connect(self._apply_verbatim_to_current_page)
         tabs_row.addWidget(self.btn_apply_verbatim)
         tabs_row.addStretch(1)
-        self.mode_seg = Segmented(["行模式", "Karaoke"], "Karaoke")
+        self.mode_seg = Segmented(["行模式", "Karaoke"], "Karaoke", size="sm")
         tabs_row.addWidget(self.status_label)
         tabs_row.addWidget(self.mode_seg)
         root.addLayout(tabs_row)
@@ -342,8 +342,7 @@ class TimingPage(QWidget):
                   self.btn_redo):
             bar.addWidget(w)
         bar.addWidget(sep())
-        self.spec_seg = Segmented(["波形", "频谱"], "波形")
-        self.spec_seg.setFixedHeight(30)
+        self.spec_seg = Segmented(["波形", "频谱"], "波形", size="sm")
         self.spec_seg.setToolTip("波形 / STFT 频谱图")
         self.spec_seg.changed.connect(self._on_spectrum_changed)
         bar.addWidget(self.spec_seg)
@@ -783,7 +782,7 @@ class TimingPage(QWidget):
             self.page_tabs = None
         pages = (self.artifact or {}).get("pages") or []
         names = [p.get("name") or f"页{i + 1}" for i, p in enumerate(pages)] or ["主词"]
-        self.page_tabs = Segmented(names, names[0])
+        self.page_tabs = Segmented(names, names[0], size="md")
         self.page_tabs.changed.connect(self._on_page_changed)
         self.tabs_row.insertWidget(0, self.page_tabs)
 

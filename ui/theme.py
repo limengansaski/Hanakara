@@ -410,8 +410,8 @@ QPushButton#Segment:checked {
 #SegBox { background: transparent; border: none; }
 
 QLabel#Chip {
-    background: #F1F3F7; color: #5F6673; border-radius: 15px;
-    padding: 3px 10px; font-size: 11.5px;
+    background: #F1F3F7; color: #5F6673; border-radius: 11px;
+    min-height: 22px; padding: 2px 10px; font-size: 11.5px;
 }
 QLabel#Chip[variant="ok"] { background: #E7F7EF; color: #128A5B; }
 QLabel#Chip[variant="bad"] { background: #FDECEC; color: #C93A3F; }

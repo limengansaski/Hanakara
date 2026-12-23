@@ -2583,5 +2583,200 @@ class LineContextMenuAndSplitUITests(unittest.TestCase):
                     tp5.deleteLater()
 
 
+@unittest.skipUnless(HAS_PYSIDE6, "PySide6 未安装，跳过 UI 离屏回归测试")
+class SegmentedAndGutterUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = _app()
+
+    def test_segmented_sizes_and_index_api(self) -> None:
+        from ui.widgets import Segmented
+
+        seg_md = Segmented(["主词", "对唱"], "主词", size="md")
+        seg_sm = Segmented(["详细", "友好"], "详细", size="sm")
+        try:
+            self.assertEqual(seg_md.height(), 36)
+            self.assertEqual(seg_sm.height(), 32)
+            self.assertEqual(seg_md.count(), 2)
+            self.assertEqual(seg_md.current_index(), 0)
+            self.assertEqual(seg_md.tabText(1), "对唱")
+
+            emitted: list[int] = []
+            seg_md.indexChanged.connect(emitted.append)
+            self.assertTrue(seg_md.set_current_index(1, emit=True))
+            self.assertEqual(seg_md.currentIndex(), 1)
+            self.assertEqual(seg_md.current(), "对唱")
+            self.assertEqual(emitted, [1])
+
+            seg_md.set_size("sm")
+            self.assertEqual(seg_md.height(), 32)
+        finally:
+            seg_md.deleteLater()
+            seg_sm.deleteLater()
+
+    def test_lyric_and_reading_pages_use_segmented_tabs(self) -> None:
+        from PySide6.QtWidgets import QTabBar
+        from ui.lyric_editor import LyricEditorPage
+        from ui.reading_page import ReadingPage
+        from ui.widgets import Segmented
+
+        le = LyricEditorPage()
+        rp = ReadingPage()
+        try:
+            self.assertIsInstance(le.tabs, Segmented)
+            self.assertNotIsInstance(le.tabs, QTabBar)
+            self.assertEqual(le.tabs.height(), 36)
+            self.assertEqual(le.language_switch.height(), 32)
+            self.assertEqual(le.mode_switch.height(), 32)
+
+            self.assertIsInstance(rp.tabs, Segmented)
+            self.assertNotIsInstance(rp.tabs, QTabBar)
+            self.assertEqual(rp.tabs.height(), 36)
+            self.assertEqual(rp.mode_seg.height(), 36)
+            self.assertEqual(rp.view_seg.height(), 32)
+        finally:
+            le.deleteLater()
+            rp.deleteLater()
+
+    def test_editor_frame_gutter_fits_three_digit_milliseconds(self) -> None:
+        import math
+        from PySide6.QtGui import QFontMetrics
+        from ui.widgets import EditorFrame
+
+        frame = EditorFrame()
+        try:
+            samples = ["00:01.340", "02:36.673"]
+            frame.show_gutter(samples)
+            fm = QFontMetrics(frame.gutter.font())
+            margin = int(math.ceil(frame.gutter.document().documentMargin() * 2))
+            need = fm.horizontalAdvance("00:01.340") + margin
+            self.assertGreaterEqual(frame.gutter.width(), need)
+            self.assertFalse(frame.gutter.isHidden())
+        finally:
+            frame.deleteLater()
+
+
+    def test_chip_rounded_radius_and_render_page_vertical_right_column(self) -> None:
+        from PySide6.QtWidgets import QScrollArea
+        from ui import theme
+        from ui.render_page import RenderPage
+
+        chip_block = theme.QSS.split("QLabel#Chip {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-radius: 11px;", chip_block)
+        self.assertNotIn("border-radius: 15px;", chip_block)
+
+        page = RenderPage()
+        try:
+            self.assertIsInstance(page.preview_scroll, QScrollArea)
+            page.resize(1100, 720)
+            page.show()
+            self.app.processEvents()
+            pg = page.preview_card.geometry()
+            lg = page.log_card.geometry()
+            self.assertLess(pg.y(), lg.y())
+            self.assertLessEqual(abs(pg.x() - lg.x()), 4)
+        finally:
+            page.close()
+            page.deleteLater()
+
+
+    def test_template_page_run_button_inplace_toggle(self) -> None:
+        from ui.template_page import TemplatePage
+
+        page = TemplatePage()
+        try:
+            self.assertFalse(hasattr(page, "btn_cancel"))
+            self.assertEqual(page.btn_run.text(), "应用模板")
+            self.assertEqual(len(page.btn_run.text()), 4)
+            self.assertEqual(page.btn_run.kind, "primary")
+
+            page._set_running(True)
+            self.assertEqual(page.btn_run.text(), "取消应用")
+            self.assertEqual(len(page.btn_run.text()), 4)
+            self.assertEqual(page.btn_run.kind, "danger")
+            self.assertTrue(page.btn_run.isEnabled())
+
+            page._set_running(False)
+            self.assertEqual(page.btn_run.text(), "应用模板")
+            self.assertEqual(page.btn_run.kind, "primary")
+        finally:
+            page.close()
+            page.shutdown()
+            page.deleteLater()
+
+
+    def test_template_page_multi_singer_annotation_persists_and_keeps_scroll(self) -> None:
+        from core import projects, settings, template
+        from ui.template_page import MODE_SINGERS, TemplatePage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "settings.json"
+            proj_root = root / "projects"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg), \
+                    mock.patch.object(projects, "PROJECTS", proj_root):
+                p = projects.create("MultiSinger", "Artist", {"path": ""})
+                p["singers"] = [
+                    {"name": "大神澪", "aliases": [], "primary": "&H003F23C2&",
+                     "secondary": "&H000000FF&", "outline": "&H00000000&", "shadow": "&H80000000&"},
+                    {"name": "AZKi", "aliases": [], "primary": "&H008936FA&",
+                     "secondary": "&H000000FF&", "outline": "&H00000000&", "shadow": "&H80000000&"},
+                ]
+                p["lyrics"]["pages"] = [{
+                    "name": "主词",
+                    "original": "[00:01.00]薄紅",
+                    "translation": "", "combined": "",
+                }]
+                p["artifacts"]["align"] = {
+                    "pages": [{
+                        "name": "主词",
+                        "lines": [{
+                            "start": 1000, "end": 3000,
+                            "text": "薄紅", "plain": "薄紅",
+                            "actor": "大神澪",
+                            "units": [
+                                {"base": "薄", "furi": "うす", "dur": 100},
+                                {"base": "紅", "furi": "べに", "dur": 100},
+                            ],
+                        }],
+                    }],
+                }
+                projects.save(p)
+
+                page = TemplatePage()
+                try:
+                    page.set_project(p)
+                    page._set_mode(MODE_SINGERS)
+                    # 验证 line_ref 与 project.artifacts.align 是同一对象引用
+                    self.assertIs(
+                        page._line_rows[0]["line_ref"],
+                        p["artifacts"]["align"]["pages"][0]["lines"][0],
+                    )
+                    page.ruby_view._selected = {(0, 0)}
+                    page.ruby_view._checked_rows.clear()
+                    with mock.patch.object(page, "_scroll_ruby_to_line") as m_scroll:
+                        page._apply_names_to_targets(["AZKi"], source="ruby")
+                        m_scroll.assert_not_called()
+
+                    units = p["artifacts"]["align"]["pages"][0]["lines"][0]["units"]
+                    self.assertEqual(units[0].get("actor"), "AZKi")
+                    self.assertEqual(units[1].get("actor"), "大神澪")
+
+                    merged_doc, _stats = template._merge(
+                        p,
+                        {"countdown": False, "sweep": False,
+                         "translation": {"enabled": False, "auto": False}},
+                        lambda _m: None,
+                    )
+                    comments = "\n".join(ev.text for ev in merged_doc.events if ev.comment)
+                    dialogues = "\n".join(ev.text for ev in merged_doc.events if not ev.comment)
+                    self.assertIn('["AZKi"]=', comments)
+                    self.assertIn("{\\-AZKi}", dialogues)
+                finally:
+                    page.close()
+                    page.shutdown()
+                    page.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()
