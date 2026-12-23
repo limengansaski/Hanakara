@@ -1678,6 +1678,28 @@ class SettingsDialog(dialogs.MiuixDialog):
                 vl.addLayout(row)
             self.func_lay.insertWidget(max(0, self.func_lay.count() - 1), box)
 
+    def _sync_functional_style_to_project(self, name: str, cleaned: dict) -> None:
+        parent = self.parent()
+        proj = getattr(parent, "project", None) if parent is not None else None
+        if not isinstance(proj, dict):
+            return
+        try:
+            from core import template as tpl_mod  # noqa: PLC0415
+            existing = tpl_mod.project_styles(proj)
+            if not existing:
+                return
+            updated = False
+            for st in existing:
+                if st.name == name:
+                    st.values = dict(cleaned)
+                    updated = True
+                    break
+            if not updated:
+                existing.append(assfile.Style(dict(cleaned)))
+            tpl_mod.store_project_styles(proj, existing)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _edit_functional_style(self, name: str) -> None:
         from .style_editor import StyleEditorDialog  # noqa: PLC0415
 
@@ -1694,6 +1716,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             cleaned["Name"] = name
             self.library[idx] = cleaned
             self._save_library()
+            self._sync_functional_style_to_project(name, cleaned)
             self._refresh_functional_styles_page()
             return True
 
@@ -1712,6 +1735,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         else:
             self.library.append(cleaned)
         self._save_library()
+        self._sync_functional_style_to_project(name, cleaned)
         self._refresh_functional_styles_page()
 
     def _reload_libraries(self, select: str | None = None) -> None:

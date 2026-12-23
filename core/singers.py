@@ -227,7 +227,7 @@ def normalize_line_actors(line: dict, default: str = "") -> None:
         all_names |= _actor_set(actor)
     if not all_names:
         return
-    if len(all_names) == 1:
+    if len(all_names) == 1 and all(effective):
         name = next(iter(all_names))
         line["actor"] = name
         line.pop("singer", None)

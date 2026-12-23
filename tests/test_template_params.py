@@ -436,9 +436,9 @@ class TemplatePreviewTextTests(unittest.TestCase):
 class TemplateAnimationTimelineTests(unittest.TestCase):
     @staticmethod
     def _unit_tags(text: str) -> list[tuple[int, str]]:
-        # 只统计后面真正跟着歌词文本的 \k；开头的预卷、结尾的 200ms 尾巴不算单元。
+        # 只统计后面真正跟着歌词文本的 \k（允许紧跟 {\-歌手} 内联标签）；开头的预卷、结尾的 200ms 尾巴不算单元。
         return [(int(k), body) for k, body in
-                re.findall(r"\{\\k(\d+)\}([^{}]*)", text or "") if body]
+                re.findall(r"\{\\k(\d+)\}(?:\{\\-[^{}]*\})?([^{}]*)", text or "") if body]
 
     @staticmethod
     def _lines(built: dict) -> list[dict]:

@@ -87,7 +87,7 @@ class TitleBar(QWidget):
         self.name.setObjectName("AppName")
         lay.addWidget(self.name)
 
-        self.ver = QLabel("v0.0.5.1")
+        self.ver = QLabel("v0.0.5.2")
         self.ver.setObjectName("AppVer")
         lay.addWidget(self.ver)
         lay.addStretch(1)
@@ -376,7 +376,7 @@ class MainWindow(QWidget):
         self._build()
         self._wire()
         self._bootstrap()
-        self._note("v0.0.5.1：Hanakara 桌面版")
+        self._note("v0.0.5.2：Hanakara 桌面版")
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:

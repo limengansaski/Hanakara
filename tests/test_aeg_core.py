@@ -1765,6 +1765,104 @@ class NoTranslationStyleFallbackTests(unittest.TestCase):
         self.assertEqual(cloned.values["Alignment"], "3")
         self.assertEqual(cloned.values["MarginR"], "340")
 
+    def test_singer_color_lua_parses_quoted_keys_and_no_trans_styles(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from core import assfile, template
+
+        lua_path = Path(__file__).resolve().parent.parent / "tools" / "automation" / "autoload" / "演唱者卡上色.lua"
+        lua_text = lua_path.read_text(encoding="utf-8-sig")
+        self.assertIn("K1无翻译", lua_text)
+        self.assertIn("K2无翻译", lua_text)
+        self.assertIn('%[%s*"([^"]-)"%s*%]', lua_text)
+
+        info = template.toolchain_info()
+        if not info.get("ok"):
+            self.skipTest("aegisub-cli 不可用，跳过实跑 Lua 测试")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "in.ass"
+            dst = work / "out.ass"
+            src.write_text(
+                "\n".join([
+                    "[Script Info]",
+                    "ScriptType: v4.00+",
+                    "PlayResX: 1920",
+                    "PlayResY: 1080",
+                    "",
+                    "[V4+ Styles]",
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+                    "Style: Default,Microsoft YaHei,70,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1",
+                    "Style: K1无翻译,Microsoft YaHei,125,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,1,340,30,220,1",
+                    "Style: 演唱者,Microsoft YaHei,60,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,7,40,40,40,1",
+                    "",
+                    "[Events]",
+                    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                    'Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,code once,remember("color_table", {["大神澪"]="&H3F23C2&",["AZKi"]="&H8936FA&"}); remember("style_table", {["K1无翻译"]=true});',
+                    "Dialogue: 0,0:00:01.00,0:00:03.00,K1无翻译,,0,0,0,karaoke,{\\-大神澪}{\\k100}あ{\\-AZKi}{\\k100}い",
+                    "Dialogue: 0,0:00:00.00,0:00:04.00,演唱者,,0,0,0,karaoke,{\\k1}{\\-大神澪}●大神澪● {\\k1}{\\-AZKi}●AZKi●",
+                ]) + "\n",
+                encoding="utf-8-sig",
+            )
+            singer_lua = template._patched_singer(Path(info["automation"]), work)
+            self.assertIsNotNone(singer_lua)
+            template._run_cli(
+                Path(info["cli"]), singer_lua, src, dst,
+                template.SINGER_MACRO, lambda _m: None, lambda: False,
+            )
+            out_doc = assfile.load(dst)
+            card_texts = "\n".join(ev.text for ev in out_doc.events if ev.style == "演唱者" and not ev.comment)
+            self.assertIn("&H3F23C2&", card_texts)
+            self.assertIn("&H8936FA&", card_texts)
+
+
+class MultiSingerBoundaryAndFunctionalStyleTests(unittest.TestCase):
+    def test_inline_fx_tag_follows_k_tag_preventing_left_shift(self) -> None:
+        from core import template
+
+        units = [
+            {"base": "キ", "furi": "", "dur": 20, "actor": "Pink"},
+            {"base": "ミ", "furi": "", "dur": 20, "actor": "Pink"},
+            {"base": "は", "furi": "", "dur": 20, "actor": "Pink"},
+            {"base": "わ", "furi": "", "dur": 20, "actor": "Yellow"},
+        ]
+        out = template.units_to_karaoke_text_actors(units)
+        self.assertEqual(
+            out,
+            r"{\k20}{\-Pink}キ{\k20}ミ{\k20}は{\k20}{\-Yellow}わ",
+        )
+
+    def test_partial_actor_annotation_does_not_overwrite_whole_line(self) -> None:
+        from core import singers
+
+        line = {
+            "units": [
+                {"base": "薄", "furi": "", "dur": 20, "actor": "AZKi"},
+                {"base": "紅", "furi": "", "dur": 20, "actor": "AZKi"},
+                {"base": "が", "furi": "", "dur": 20},
+                {"base": "降", "furi": "", "dur": 20},
+            ],
+        }
+        singers.normalize_line_actors(line, default="")
+        self.assertFalse(line.get("actor"))
+        self.assertEqual(line["units"][0].get("actor"), "AZKi")
+        self.assertEqual(line["units"][1].get("actor"), "AZKi")
+        self.assertNotIn("actor", line["units"][2])
+        self.assertNotIn("actor", line["units"][3])
+
+    def test_apply_project_styles_overlays_global_functional_style(self) -> None:
+        from core import alignment, assfile, styles as style_lib, template
+
+        doc = assfile.load(alignment.TEMPLATE)
+        intro_override = {k: str(doc.style("Intro").values.get(k, "0")) for k in assfile.STYLE_FIELDS}
+        intro_override["Name"] = "Intro"
+        intro_override["Fontsize"] = "111"
+        with mock.patch.object(style_lib, "load_library", return_value=[intro_override]):
+            changed = template.apply_project_styles(doc, {})
+        self.assertIn("Intro", changed)
+        self.assertEqual(doc.style("Intro").values["Fontsize"], "111")
+
 
 if __name__ == "__main__":
     unittest.main()

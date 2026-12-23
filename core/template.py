@@ -364,17 +364,15 @@ def units_to_karaoke_text_actors(units: list[dict],
     for unit in units:
         dur = max(0, int(unit.get("dur", 0)))
         effective = str(unit.get("actor") or default_actor or "").strip()
+        actor_tag = ""
         if effective != current:
             tag_actor = _clean_actor_tag(effective)
-            if tag_actor:
-                out.append("{\\-" + tag_actor + "}")
-            else:
-                # 回到没有整行默认演唱者的状态：明确清空 inline-fx。
-                out.append("{\\-}")
+            # 必须紧跟在 {\kX} 之后，否则 Aegisub parse_karaoke_data 会把标签归入前一音节。
+            actor_tag = ("{\\-" + tag_actor + "}") if tag_actor else "{\\-}"
             current = effective
         marker = unit.get("marker")
         if marker:
-            out.append(f"{{\\k{dur}}}{marker}")
+            out.append(f"{{\\k{dur}}}{actor_tag}{marker}")
             continue
         base = unit.get("base", "")
         furi = unit.get("furi", "")
@@ -384,7 +382,7 @@ def units_to_karaoke_text_actors(units: list[dict],
                 furi = "!" + str(furi)
             previous_visual_has_furi = bool(furi)
         body = f"{base}|{furi}" if furi else base
-        out.append(f"{{\\k{dur}}}{body}")
+        out.append(f"{{\\k{dur}}}{actor_tag}{body}")
     return "".join(out)
 
 
@@ -745,11 +743,12 @@ def _translation_source_from_rows(converted: list[dict], speed) -> list[assfile.
                        if index < len(per_char) and per_char[index]
                        else line_actor)
             inline = _clean_actor_tag(desired)
+            actor_tag = ""
             if inline != (current_inline or ""):
-                # 翻译正文也每行从 {\-演唱者} 开始，不再依赖事件 Name 字段。
-                pieces.append("{\\-" + inline + "}" if inline else "{\\-}")
+                # 必须紧跟在 {\kX} 之后，否则 Aegisub 会把换人标签归入前一字符。
+                actor_tag = ("{\\-" + inline + "}") if inline else "{\\-}"
                 current_inline = inline
-            pieces.append(f"{{\\k{k_cs}}}{char}")
+            pieces.append(f"{{\\k{k_cs}}}{actor_tag}{char}")
         events.append(_event(
             0, int(row["start"]), int(row["end"]),
             t_style, "karaoke", "".join(pieces),
@@ -1706,20 +1705,35 @@ def project_styles(project: dict | None) -> list[assfile.Style]:
 
 def apply_project_styles(doc: assfile.AssFile, project: dict | None,
                          log=None) -> list[str]:
-    """工程样式覆盖模板同名样式；模板新增样式保留。"""
+    """先叠加全局样式库（含功能性样式），再叠加工程级样式覆盖模板同名样式。"""
+    global_styles: list[assfile.Style] = []
+    try:
+        from . import styles as style_lib
+        raw_lib = style_lib.load_library(style_lib.DEFAULT_NAME) or []
+        for item in raw_lib:
+            if not isinstance(item, dict):
+                continue
+            vals = {key: str(item.get(key, "0")) for key in assfile.STYLE_FIELDS}
+            if vals.get("Name"):
+                global_styles.append(assfile.Style(vals))
+    except Exception:  # noqa: BLE001
+        global_styles = []
     overrides = project_styles(project)
-    if not overrides:
+    if not global_styles and not overrides:
         return []
     current = {style.name: style for style in doc.styles}
     changed: list[str] = []
-    for style in overrides:
+    changed_seen: set[str] = set()
+    for style in (*global_styles, *overrides):
         existing = current.get(style.name)
         if existing is not None:
             existing.values = dict(style.values)
         else:
             doc.styles.append(style)
             current[style.name] = style
-        changed.append(style.name)
+        if style.name not in changed_seen:
+            changed_seen.add(style.name)
+            changed.append(style.name)
     if changed and log:
         log(f"工程样式覆盖模板：{len(changed)} 个同名样式")
     return changed

@@ -15,9 +15,10 @@ local CARD_STYLE = "演唱者"
 -- 歌词行分轨：同一轨内的行是“接替关系”（同时刻只有一个在唱），
 -- 不同轨可以同时唱 → 显示取并集（比如 K1/K2 与 K3/K4 同唱时两个人都亮）
 local TRACKS = {
-	{ ["K1"] = true, ["K2"] = true },
-	{ ["K3"] = true, ["K4"] = true },
-	{ ["和声K1"] = true, ["和声K2"] = true, ["和声"] = true },
+	{ ["K1"] = true, ["K2"] = true, ["K1无翻译"] = true, ["K2无翻译"] = true },
+	{ ["K3"] = true, ["K4"] = true, ["K3无翻译"] = true, ["K4无翻译"] = true },
+	{ ["和声K1"] = true, ["和声K2"] = true, ["和声"] = true,
+	  ["和声K1无翻译"] = true, ["和声K2无翻译"] = true, ["和声无翻译"] = true },
 }
 local DEFAULT_COLOR = "&H6D41DD&"
 
@@ -82,11 +83,12 @@ local function lighten(c, f)
 	return rgb_to_ass(r + (255 - r) * f, g + (255 - g) * f, b + (255 - b) * f)
 end
 
-local function color_table_body(subs)
+local function remember_table_body(subs, table_name)
+	local marker = 'remember("' .. table_name .. '"'
 	for i = 1, #subs do
 		local t = subs[i].text
 		if type(t) == "string" then
-			local st = t:find('remember("color_table"', 1, true)
+			local st = t:find(marker, 1, true)
 			if st then
 				local b = t:find("{", st, true)
 				if b then
@@ -109,26 +111,60 @@ local function color_table_body(subs)
 	return nil
 end
 
+local function color_table_body(subs)
+	return remember_table_body(subs, "color_table")
+end
+
+local function parse_style_table(subs)
+	local body = remember_table_body(subs, "style_table")
+	local styles = {}
+	if not body then return styles end
+	for k in body:gmatch('%[%s*"([^"]-)"%s*%]%s*=%s*true') do
+		local name = k:gsub('^%s+', ''):gsub('%s+$', '')
+		if name ~= "" then styles[name] = true end
+	end
+	for k in body:gmatch('([^,=%s%[%]"]+)%s*=%s*true') do
+		local name = k:gsub('^%s+', ''):gsub('%s+$', '')
+		if name ~= "" then styles[name] = true end
+	end
+	return styles
+end
+
 local function parse_colors(subs)
 	local body = color_table_body(subs)
 	local colors, n = {}, 0
 	if not body then return colors, 0 end
-	for k, hex in body:gmatch('([^,=%s]-)%s*=%s*"&H(%x+)&"') do
-		local name = k:gsub("^%s+", ""):gsub("%s+$", "")
-		if name ~= "" then
-			local h = hex:sub(1, 6)
-			if #h < 6 then h = h .. string.rep("0", 6 - #h) end
-			colors[name] = "&H" .. h:upper() .. "&"
-			n = n + 1
-		end
+	local function add_color(raw_name, hex)
+		local name = raw_name:gsub('^%s+', ''):gsub('%s+$', '')
+		if name == "" or colors[name] then return end
+		local h = hex:sub(1, 6)
+		if #h < 6 then h = h .. string.rep("0", 6 - #h) end
+		colors[name] = "&H" .. h:upper() .. "&"
+		n = n + 1
+	end
+	for k, hex in body:gmatch('%[%s*"([^"]-)"%s*%]%s*=%s*"&H(%x+)&"') do
+		add_color(k, hex)
+	end
+	for k, hex in body:gmatch('([^,=%s%[%]"]+)%s*=%s*"&H(%x+)&"') do
+		add_color(k, hex)
 	end
 	return colors, n
 end
 
 -- ---------- 时间轴 ----------
-local function track_of(style)
+local function track_of(style, style_table)
+	if not style or style == "" then return nil end
 	for i, t in ipairs(TRACKS) do
 		if t[style] then return i end
+	end
+	local stripped = style:gsub("无翻译$", "")
+	if stripped ~= style then
+		for i, t in ipairs(TRACKS) do
+			if t[stripped] then return i end
+		end
+	end
+	if style_table and style_table[style] then
+		return 1
 	end
 	return nil
 end
@@ -149,13 +185,14 @@ end
 
 -- 收集每轨的演员段和可见区间
 local function collect_tracks(subs)
+	local style_table = parse_style_table(subs)
 	local tracks = {}
 	for i = 1, #TRACKS do tracks[i] = { runs = {}, spans = {} } end
 	for i = 1, #subs do
 		local l = subs[i]
 		if (l.class == "dialogue" or l.class == "comment")
 			and type(l.text) == "string" and l.text:find("\\k", 1, true) and l.effect ~= "fx" then
-			local ti = track_of(l.style)
+			local ti = track_of(l.style, style_table)
 			if ti then
 				local tr = tracks[ti]
 				tr.spans[#tr.spans + 1] = { l.start_time, l.end_time }
