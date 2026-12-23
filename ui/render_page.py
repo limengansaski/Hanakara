@@ -42,8 +42,8 @@ AUDIO_RATES = [
 ]
 TAGS = list(settings.DEFAULT_EXPORT_TAGS)
 TRACKS = {
-    "orig": ("复制音频流", "原唱", "视频音轨"),
-    "inst": ("生成伴奏", "伴奏", "分离伴奏"),
+    "orig": ("原唱 on vocal", "原唱", "视频音轨"),
+    "inst": ("伴奏 off vocal", "伴奏", "分离伴奏"),
 }
 LANG = {"orig": "on vocal", "inst": "off vocal"}
 
@@ -1265,7 +1265,7 @@ class RenderPage(QWidget):
         outputs = self._planned()
         if not outputs:
             self.btn_run.setEnabled(False)
-            self.status_hint.setText("没有勾选任何音频轨：在「处理音频轨」里勾选复制音频流/生成伴奏")
+            self.status_hint.setText("没有勾选任何音频轨：在「处理音频轨」里勾选原唱 on vocal / 伴奏 off vocal")
             return
         for item in outputs:
             if item["format"] == "import":
@@ -1368,7 +1368,7 @@ class RenderPage(QWidget):
         if self.render_job is not None:
             return
         if not self._planned():
-            self.notified.emit("先勾选「复制音频流」或「生成伴奏」")
+            self.notified.emit("先勾选「原唱 on vocal」或「伴奏 off vocal」")
             return
         if self._needs_separation() and self._sep_state != "ready":
             self.notified.emit("等伴奏分离完成后再开始压制")

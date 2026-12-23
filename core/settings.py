@@ -16,7 +16,7 @@ _GPU_CACHE: list[dict] | None = None
 _VENDOR_NAMES = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}
 _GPU_DEV_RE = re.compile(r"^(nvidia|amd|intel):(\d+)$")
 
-DEFAULT_EXPORT_TAGS = ["卡拉OK", "中字", "Live", "Hi-Res", "双版"]
+DEFAULT_EXPORT_TAGS = ["Hanakara", "カラオケ", "卡拉OK", "中字", "Live", "Hi-Res", "双版", "纯K自用"]
 DEFAULT_ACTIVE_EXPORT_TAGS = ["卡拉OK", "中字"]
 DEFAULT_RENDER_PARAMS = {
     "encoder": "nvenc",      # nvenc / amf / cpu
@@ -80,25 +80,11 @@ DEFAULT_TRACK_BINDINGS = {
         "trans_styles": ["K1翻译", "K2翻译"],
         "countdown": True,
     },
-    "和声": {
-        "mode": "dual",
-        "styles": ["K3", "K4"],
-        "no_trans_styles": [],
-        "trans_styles": ["K3翻译", "K4翻译"],
-        "countdown": False,
-    },
-    "对唱": {
-        "mode": "dual",
-        "styles": ["K3", "K4"],
-        "no_trans_styles": [],
-        "trans_styles": ["K3翻译", "K4翻译"],
-        "countdown": False,
-    },
     "__default__": {
         "mode": "dual",
-        "styles": ["K3", "K4"],
-        "no_trans_styles": [],
-        "trans_styles": ["K3翻译", "K4翻译"],
+        "styles": ["K1", "K2"],
+        "no_trans_styles": ["K1无翻译", "K2无翻译"],
+        "trans_styles": ["K1翻译", "K2翻译"],
         "countdown": False,
     },
 }
@@ -115,6 +101,10 @@ DEFAULT_TEMPLATE_PARAMS = {
     # 模板观感（1080p 基准）参数；旧 settings.json 无此字段时由
     # load_template_defaults 自动回退到 template_params 的默认值。
     "template_style": template_params.default_params(),
+}
+
+DEFAULT_STORAGE = {
+    "auto_clean_after_render": True,
 }
 
 _DEFAULTS = {
@@ -140,6 +130,7 @@ _DEFAULTS = {
     "template_defaults": copy.deepcopy(DEFAULT_TEMPLATE_PARAMS),
     "timing_prefs": copy.deepcopy(DEFAULT_TIMING_PREFS),
     "lyric_search": copy.deepcopy(DEFAULT_LYRIC_SEARCH),
+    "storage": copy.deepcopy(DEFAULT_STORAGE),
     "shift_times_history": [],
 }
 
@@ -820,6 +811,17 @@ def clear_shift_times_history() -> None:
     save(data)
 
 
+def load_storage(data: dict | None = None) -> dict:
+    src = data if isinstance(data, dict) else load()
+    raw = src.get("storage")
+    if not isinstance(raw, dict):
+        raw = {}
+    out = copy.deepcopy(DEFAULT_STORAGE)
+    if "auto_clean_after_render" in raw:
+        out["auto_clean_after_render"] = bool(raw["auto_clean_after_render"])
+    return out
+
+
 def _normalize_payload(data: dict) -> dict:
     data["auto_separate_on_open"] = bool(data.get("auto_separate_on_open", True))
     data["auto_match_singer"] = bool(data.get("auto_match_singer", True))
@@ -832,6 +834,7 @@ def _normalize_payload(data: dict) -> dict:
     data["template_defaults"] = load_template_defaults(data)
     data["timing_prefs"] = load_timing_prefs(data)
     data["lyric_search"] = load_lyric_search(data)
+    data["storage"] = load_storage(data)
     data["shift_times_history"] = load_shift_times_history(data)
     return data
 

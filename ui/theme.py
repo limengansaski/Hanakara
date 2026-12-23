@@ -102,6 +102,7 @@ _MENU_ACTION_ICON = {
     "查找": "find",
     "替换": "replace",
     "删除项目": "delete",
+    "项目信息": "file",
     "删除此页": "delete",
     "清除标注": "delete",
     "重命名": "annotate",

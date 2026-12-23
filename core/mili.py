@@ -842,6 +842,17 @@ def align_project(project: dict, workdir: Path, runtime: Path, progress, log,
     except (OSError, ValueError) as exc:
         raise MiliError(f"alignment.json 读取失败：{exc}") from exc
 
+    # 对齐结果已落盘到 alignment.json，立即清理体积庞大的 MiliKara 临时副本
+    if proj.exists():
+        freed = 0
+        try:
+            freed = sum(f.stat().st_size for f in proj.rglob("*") if f.is_file())
+        except OSError:
+            pass
+        shutil.rmtree(proj, ignore_errors=True)
+        if freed > 0:
+            log(f"已自动清理 MiliKara 临时副本，释放 {freed / 1048576:.1f} MB")
+
     progress(96, "转换时间轴")
     artifact, meta = convert(project, align, runnable_ids=runnable_ids)
     if skipped:

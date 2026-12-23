@@ -178,20 +178,20 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 self.assertTrue(main_rule["countdown"])
 
                 harmony_rule = settings.resolve_track_binding("和声", 1)
-                self.assertEqual(harmony_rule["styles"], ["K3", "K4"])
-                self.assertEqual(harmony_rule["trans_styles"], ["K3翻译", "K4翻译"])
+                self.assertEqual(harmony_rule["styles"], ["K1", "K2"])
+                self.assertEqual(harmony_rule["trans_styles"], ["K1翻译", "K2翻译"])
                 self.assertFalse(harmony_rule["countdown"])
 
                 duet_rule = settings.resolve_track_binding("对唱", 2)
-                self.assertEqual(duet_rule["styles"], ["K3", "K4"])
+                self.assertEqual(duet_rule["styles"], ["K1", "K2"])
 
                 fuzzy = settings.resolve_track_binding("副歌和声", 3)
-                self.assertEqual(fuzzy["rule_key"], "和声")
-                self.assertEqual(fuzzy["styles"], ["K3", "K4"])
+                self.assertEqual(fuzzy["rule_key"], "__default__")
+                self.assertEqual(fuzzy["styles"], ["K1", "K2"])
 
                 fallback = settings.resolve_track_binding("念白", 4)
                 self.assertEqual(fallback["rule_key"], "__default__")
-                self.assertEqual(fallback["styles"], ["K3", "K4"])
+                self.assertEqual(fallback["styles"], ["K1", "K2"])
 
                 data = settings.load()
                 data["track_bindings"]["念白"] = {
@@ -237,8 +237,8 @@ class TrackBindingAndTemplateTests(unittest.TestCase):
                 harm_ev = [e for e in merged if e["page_index"] == 1]
                 self.assertEqual([e["style"] for e in main_ev], ["K1", "K2"])
                 self.assertEqual([e["trans_style"] for e in main_ev], ["K1翻译", "K2翻译"])
-                self.assertEqual([e["style"] for e in harm_ev], ["K3", "K4"])
-                self.assertEqual([e["trans_style"] for e in harm_ev], ["K3翻译", "K4翻译"])
+                self.assertEqual([e["style"] for e in harm_ev], ["K1", "K2"])
+                self.assertEqual([e["trans_style"] for e in harm_ev], ["K1翻译", "K2翻译"])
                 # 默认只有主词生成 Intro 倒计时，和声不重复生成
                 self.assertEqual(len(page_intros), 1)
 
@@ -1816,6 +1816,57 @@ class NoTranslationStyleFallbackTests(unittest.TestCase):
             self.assertIn("&H3F23C2&", card_texts)
             self.assertIn("&H8936FA&", card_texts)
 
+    def test_singer_color_lua_excludes_card_style_from_style_table_tracks(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from core import assfile, template
+
+        info = template.toolchain_info()
+        if not info.get("ok"):
+            self.skipTest("aegisub-cli 不可用，跳过实跑 Lua 测试")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "in.ass"
+            dst = work / "out.ass"
+            src.write_text(
+                "\n".join([
+                    "[Script Info]",
+                    "ScriptType: v4.00+",
+                    "PlayResX: 1920",
+                    "PlayResY: 1080",
+                    "",
+                    "[V4+ Styles]",
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+                    "Style: Default,Microsoft YaHei,70,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1",
+                    "Style: K1无翻译,Microsoft YaHei,125,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,1,340,30,220,1",
+                    "Style: 演唱者,Microsoft YaHei,60,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,7,40,40,40,1",
+                    "",
+                    "[Events]",
+                    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                    'Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,code once,remember("color_table", {["IVI"]="&HDAB9EC&",["SUA"]="&H10E5E2&"}); remember("style_table", {["K1无翻译"]=true,["演唱者"]=true});',
+                    "Dialogue: 0,0:00:05.00,0:00:10.00,K1无翻译,IVI,0,0,0,karaoke,{\\k500}{\\-IVI}あ",
+                    "Comment: 0,0:00:00.00,0:00:20.00,演唱者,,0,0,0,karaoke,{\\k1}{\\-IVI}●IVI● {\\k1}{\\-SUA}●SUA●",
+                ]) + "\n",
+                encoding="utf-8-sig",
+            )
+            singer_lua = template._patched_singer(Path(info["automation"]), work)
+            self.assertIsNotNone(singer_lua)
+            template._run_cli(
+                Path(info["cli"]), singer_lua, src, dst,
+                template.SINGER_MACRO, lambda _m: None, lambda: False,
+            )
+            out_doc = assfile.load(dst)
+            mains = [ev for ev in out_doc.events if ev.style == "演唱者" and not ev.comment and ev.layer == 1]
+            self.assertEqual(len(mains), 1)
+            text = mains[0].text
+            self.assertNotIn(r"\t(0,10,", text)
+            self.assertNotIn(r"\t(11,20,", text)
+            self.assertIn(r"{\1c&HDAB9EC&\3c&HB6B6B6&", text)
+            self.assertIn(r"{\1c&H10E5E2&\3c&HB6B6B6&", text)
+            self.assertIn(r"\t(4850,5000,\1c&HDAB9EC&\3c&HFFFFFF&)", text)
+            self.assertIn(r"\t(9850,10000,\1c&HDAB9EC&\3c&HB6B6B6&)", text)
+
 
 class MultiSingerBoundaryAndFunctionalStyleTests(unittest.TestCase):
     def test_inline_fx_tag_follows_k_tag_preventing_left_shift(self) -> None:
@@ -1862,6 +1913,96 @@ class MultiSingerBoundaryAndFunctionalStyleTests(unittest.TestCase):
             changed = template.apply_project_styles(doc, {})
         self.assertIn("Intro", changed)
         self.assertEqual(doc.style("Intro").values["Fontsize"], "111")
+
+
+class ProjectStorageOptimizationTests(unittest.TestCase):
+    def test_storage_stats_and_cleanup_preserve_core_and_exports(self) -> None:
+        from core import preview, projects
+
+        self.assertEqual(preview.PROXY_GOP, 30)
+        self.assertEqual(preview.PROXY_CRF, 27)
+        self.assertEqual(projects.format_bytes(512), "512 B")
+        self.assertEqual(projects.format_bytes(2048), "2.0 KB")
+        self.assertEqual(projects.format_bytes(5 * 1024 * 1024), "5.0 MB")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "projects"
+            p1 = root / "p1"
+            p2 = root / "p2"
+            for p in (p1, p2):
+                (p / "work" / "mili" / "project" / "assets").mkdir(parents=True)
+                (p / "work" / "mili" / "home" / "cache").mkdir(parents=True)
+                (p / "work" / "preview").mkdir(parents=True)
+                (p / "work" / "audio").mkdir(parents=True)
+                (p / "project.json").write_text(json.dumps({
+                    "id": p.name,
+                    "meta": {"title": p.name},
+                    "source": {"video": "video.mp4"},
+                    "cover": "cover.jpg",
+                }), encoding="utf-8")
+                (p / "video.mp4").write_bytes(b"V" * 1000)
+                (p / "cover.jpg").write_bytes(b"C" * 100)
+                (p / "export_out.mkv").write_bytes(b"E" * 500)
+                (p / "work" / "audio" / "vocals.flac").write_bytes(b"A" * 300)
+                (p / "work" / "main.ass").write_bytes(b"M" * 200)
+                (p / "work" / "mili" / "alignment.json").write_bytes(b"J" * 50)
+                # 可清理缓存
+                (p / "work" / "mili" / "project" / "assets" / "dup.mp4").write_bytes(b"D" * 2000)
+                (p / "work" / "mili" / "home" / "cache" / "em.npz").write_bytes(b"N" * 400)
+                (p / "work" / "preview" / "proxy.mp4").write_bytes(b"P" * 1200)
+                (p / "work" / "pcm48.raw").write_bytes(b"R" * 600)
+                (p / "work" / "templated.ass").write_bytes(b"T" * 150)
+
+            with mock.patch.object(projects, "PROJECTS", root):
+                st = projects.storage_stats("p1")
+                self.assertEqual(st["export_bytes"], 500)
+                self.assertEqual(st["cleanable_bytes"], 2000 + 400 + 1200 + 600 + 150)
+                self.assertGreater(st["core_bytes"], 1000 + 100 + 300 + 200 + 50)
+                self.assertEqual(st["total_bytes"], st["core_bytes"] + st["cleanable_bytes"] + st["export_bytes"])
+
+                res = projects.cleanup_cache("p1")
+                self.assertEqual(res["freed_bytes"], 2000 + 400 + 1200 + 600 + 150)
+                self.assertTrue((p1 / "video.mp4").is_file())
+                self.assertTrue((p1 / "cover.jpg").is_file())
+                self.assertTrue((p1 / "export_out.mkv").is_file())
+                self.assertTrue((p1 / "work" / "audio" / "vocals.flac").is_file())
+                self.assertTrue((p1 / "work" / "main.ass").is_file())
+                self.assertTrue((p1 / "work" / "mili" / "alignment.json").is_file())
+                self.assertFalse((p1 / "work" / "mili" / "project").exists())
+                self.assertFalse((p1 / "work" / "preview").exists())
+                self.assertFalse((p1 / "work" / "pcm48.raw").exists())
+                self.assertFalse((p1 / "work" / "templated.ass").exists())
+
+                batch = projects.cleanup_all_caches()
+                self.assertEqual(batch["projects"], 2)
+                self.assertEqual(batch["freed_bytes"], 2000 + 400 + 1200 + 600 + 150)
+                self.assertEqual(projects.storage_stats("p2")["cleanable_bytes"], 0)
+
+                summary = projects.project_summary("p1")
+                self.assertEqual(summary["video_type"], "本地")
+                self.assertTrue(summary["video_ready"])
+                self.assertEqual(summary["video_bytes"], 1000)
+                self.assertTrue(summary["vocals_ready"])
+                self.assertEqual(summary["export_count"], 1)
+
+                exp_res = projects.cleanup_exports("p1")
+                self.assertEqual(exp_res["removed_files"], 1)
+                self.assertEqual(exp_res["freed_bytes"], 500)
+                self.assertFalse((p1 / "export_out.mkv").exists())
+                self.assertTrue((p1 / "video.mp4").is_file())
+                self.assertTrue((p1 / "work" / "main.ass").is_file())
+
+    def test_storage_setting_default_and_roundtrip(self) -> None:
+        from core import settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            with mock.patch.object(settings, "SETTINGS_PATH", cfg):
+                self.assertTrue(settings.load_storage()["auto_clean_after_render"])
+                data = settings.load()
+                data["storage"] = {"auto_clean_after_render": False}
+                settings.save(data)
+                self.assertFalse(settings.load_storage()["auto_clean_after_render"])
 
 
 if __name__ == "__main__":

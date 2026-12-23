@@ -4,19 +4,20 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QDesktopServices, QFont, QLinearGradient, QPainter,
+    QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from core import projects
-from . import theme
+from . import dialogs, theme
 from .theme import C
-from .widgets import button
+from .widgets import Card, button
 
 DEFAULT_COVER_RATIO = 9 / 16.0     # 没有封面时按 16:9 占位
 
@@ -76,12 +77,329 @@ class CoverLabel(QWidget):
             p.drawText(self.rect(), Qt.AlignCenter, "♪")
 
 
+class StorageBarWidget(QWidget):
+    """三色分段存储占用条：核心工程 / 可清理缓存 / 已导出成品。"""
+
+    COLOR_CORE = "#94A3B8"
+    COLOR_CACHE = "#3B82F6"
+    COLOR_EXPORT = "#8B5CF6"
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(12)
+        self._core = 0
+        self._cache = 0
+        self._export = 0
+
+    def set_sizes(self, core: int, cache: int, export: int) -> None:
+        self._core = max(0, int(core or 0))
+        self._cache = max(0, int(cache or 0))
+        self._export = max(0, int(export or 0))
+        total = self._core + self._cache + self._export
+        if total > 0:
+            self.setToolTip(
+                f"核心工程：{projects.format_bytes(self._core)} ({self._core * 100 / total:.1f}%)\n"
+                f"可清理缓存：{projects.format_bytes(self._cache)} ({self._cache * 100 / total:.1f}%)\n"
+                f"已导出成品：{projects.format_bytes(self._export)} ({self._export * 100 / total:.1f}%)"
+            )
+        else:
+            self.setToolTip("暂无文件占用")
+        self.update()
+
+    def paintEvent(self, _e):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        rad = r.height() / 2.0
+        track = QPainterPath()
+        track.addRoundedRect(r, rad, rad)
+        p.setClipPath(track)
+        p.fillRect(r, QColor("#E8ECF3"))
+        total = self._core + self._cache + self._export
+        if total <= 0:
+            p.end()
+            return
+        x = r.x()
+        for val, col in (
+            (self._core, self.COLOR_CORE),
+            (self._cache, self.COLOR_CACHE),
+            (self._export, self.COLOR_EXPORT),
+        ):
+            if val <= 0:
+                continue
+            w = r.width() * (val / total)
+            p.fillRect(QRectF(x, r.y(), max(2.0, w), r.height()), QColor(col))
+            x += w
+        p.end()
+
+
+def _dot_html(text: str, color: str) -> str:
+    return f'<span style="color:{color};">●</span>&nbsp;<span style="color:#1E2430;">{text}</span>'
+
+
+class ProjectInfoDialog(dialogs.MiuixDialog):
+    """项目信息编辑与存储占用管理弹窗。"""
+
+    def __init__(self, item: dict, parent=None):
+        self.pid = str(item.get("id") or "")
+        self._orig_title = str(item.get("title") or "")
+        self._orig_artist = str(item.get("artist") or "")
+        self.meta_changed = False
+        summary = projects.project_summary(self.pid)
+        self.pdir = Path(summary.get("dir") or item.get("dir") or projects.project_dir({"id": self.pid}))
+
+        created_ts = float(summary.get("created") or item.get("created") or 0)
+        updated_ts = float(summary.get("updated") or item.get("updated") or 0)
+        c_txt = time.strftime("%m-%d %H:%M", time.localtime(created_ts)) if created_ts > 0 else "—"
+        u_txt = time.strftime("%m-%d %H:%M", time.localtime(updated_ts)) if updated_ts > 0 else "—"
+
+        super().__init__(
+            parent,
+            title="项目信息",
+            subtitle=f"创建 {c_txt} · 更新 {u_txt}",
+            surface="root",
+        )
+        self.setMinimumWidth(560)
+        self.body.setSpacing(10)
+
+        info_card = Card("项目信息")
+        info_card.v.setContentsMargins(18, 14, 18, 15)
+        info_card.v.setSpacing(8)
+        info_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(7)
+
+        def _row_label(row: int, key: str, top: bool = False) -> None:
+            k_lbl = QLabel(key)
+            k_lbl.setStyleSheet(f"color:{C['sub']}; font-size:12px;")
+            align = (Qt.AlignLeft | Qt.AlignTop) if top else (Qt.AlignLeft | Qt.AlignVCenter)
+            grid.addWidget(k_lbl, row, 0, align)
+
+        def _status_label(row: int, html: str, tooltip: str = "") -> QLabel:
+            v = QLabel(html)
+            v.setTextFormat(Qt.RichText)
+            v.setWordWrap(True)
+            v.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            v.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            v.setStyleSheet("font-size:12.5px; font-weight:500;")
+            if tooltip:
+                v.setToolTip(tooltip)
+            grid.addWidget(v, row, 1)
+            return v
+
+        edit_qss = (
+            "QLineEdit { background:#F5F6F8; border:1px solid #EAEDF3; border-radius:9px;"
+            " padding:4px 10px; font-size:12.5px; font-weight:600; color:#1E2430; }"
+            "QLineEdit:focus { background:#FFFFFF; border:1px solid #B7D0FF; }"
+        )
+        _row_label(0, "项目名字")
+        self.edit_title = QLineEdit(summary.get("title") or self._orig_title)
+        self.edit_title.setStyleSheet(edit_qss)
+        grid.addWidget(self.edit_title, 0, 1)
+
+        _row_label(1, "项目歌手")
+        self.edit_artist = QLineEdit(summary.get("artist") or self._orig_artist)
+        self.edit_artist.setStyleSheet(edit_qss)
+        self.edit_artist.setPlaceholderText("未填写")
+        grid.addWidget(self.edit_artist, 1, 1)
+
+        vtype = summary.get("video_type") or "本地"
+        vurl = summary.get("video_url") or ""
+        vtype_text = f"{vtype}（{vurl}）" if vtype == "网络" and vurl else vtype
+        _row_label(2, "视频类型")
+        vtype_lbl = QLabel(vtype_text)
+        vtype_lbl.setWordWrap(True)
+        vtype_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        vtype_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        vtype_lbl.setStyleSheet("color:#1E2430; font-size:12.5px; font-weight:500;")
+        if vurl:
+            vtype_lbl.setToolTip(vurl)
+        grid.addWidget(vtype_lbl, 2, 1)
+
+        green, blue, gray = "#16A34A", "#2563EB", "#9CA3AF"
+        _row_label(3, "视频状态")
+        if summary["video_ready"]:
+            v_html = _dot_html(f"已就绪 {projects.format_bytes(summary['video_bytes'])}", green)
+        else:
+            v_html = _dot_html("未就绪", gray)
+        _status_label(3, v_html)
+
+        _row_label(4, "伴奏 / 人声")
+        inst_html = _dot_html(
+            f"已就绪 {projects.format_bytes(summary['inst_bytes'])}" if summary["inst_ready"] else "未就绪",
+            green if summary["inst_ready"] else gray,
+        )
+        voc_html = _dot_html(
+            f"已就绪 {projects.format_bytes(summary['vocals_bytes'])}" if summary["vocals_ready"] else "未就绪",
+            green if summary["vocals_ready"] else gray,
+        )
+        _status_label(4, f"伴奏：{inst_html}&nbsp;&nbsp;&nbsp;/&nbsp;&nbsp;&nbsp;人声：{voc_html}")
+
+        _row_label(5, "歌词状态")
+        l_n = int(summary["lyric_lines"])
+        _status_label(5, _dot_html(f"已就绪 {l_n} 行" if l_n > 0 else "未就绪", green if l_n > 0 else gray))
+
+        _row_label(6, "注音状态")
+        r_n = int(summary["ruby_count"])
+        _status_label(6, _dot_html(f"已就绪 {r_n} 个注音" if r_n > 0 else "未就绪", green if r_n > 0 else gray))
+
+        _row_label(7, "逐字歌词")
+        k_n = int(summary["karaoke_lines"])
+        _status_label(7, _dot_html(f"已就绪 {k_n} 行" if k_n > 0 else "未就绪", green if k_n > 0 else gray))
+
+        styles_list = summary.get("template_styles") or []
+        _row_label(8, "模板状态", top=bool(styles_list))
+        tpl_ready_html = _dot_html("已就绪" if summary["template_ready"] else "未就绪", green if summary["template_ready"] else gray)
+        tpl_app_html = _dot_html("已应用" if summary["template_applied"] else "未应用", blue if summary["template_applied"] else gray)
+        tpl_html = f"{tpl_ready_html}&nbsp;&nbsp;&nbsp;{tpl_app_html}"
+        if styles_list:
+            tpl_html += f'<div style="color:#6B7280; font-size:11.5px; margin-top:2px;">使用样式：{" / ".join(styles_list)}</div>'
+        _status_label(8, tpl_html)
+
+        _row_label(9, "翻译状态")
+        tr_ready_html = _dot_html("已就绪" if summary["trans_ready"] else "无翻译", green if summary["trans_ready"] else gray)
+        tr_app_html = _dot_html("已应用" if summary["trans_applied"] else "未应用", blue if summary["trans_applied"] else gray)
+        _status_label(9, f"{tr_ready_html}&nbsp;&nbsp;&nbsp;{tr_app_html}")
+
+        _row_label(10, "使用特效")
+        effects = summary.get("effects") or []
+        if effects:
+            eff_html = "&nbsp;&nbsp; ".join(_dot_html(name, blue) for name in effects)
+        else:
+            eff_html = _dot_html("无", gray)
+        _status_label(10, eff_html)
+
+        _row_label(11, "导出状态")
+        self.lbl_export_status = _status_label(11, "")
+
+        grid.setColumnStretch(1, 1)
+        info_card.v.addLayout(grid)
+        self.body.addWidget(info_card)
+
+        size_card = Card("存储占用")
+        size_card.v.setContentsMargins(18, 14, 18, 15)
+        size_card.v.setSpacing(6)
+        size_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.storage_bar = StorageBarWidget()
+        size_card.v.addWidget(self.storage_bar)
+
+        self.lbl_size_total = QLabel("")
+        self.lbl_size_total.setTextFormat(Qt.RichText)
+        self.lbl_size_total.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.lbl_size_total.setStyleSheet("font-size:13px; color:#1E2430; padding-top:2px;")
+        size_card.v.addWidget(self.lbl_size_total)
+
+        self.lbl_size_parts = QLabel("")
+        self.lbl_size_parts.setTextFormat(Qt.RichText)
+        self.lbl_size_parts.setWordWrap(True)
+        self.lbl_size_parts.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        self.lbl_size_parts.setStyleSheet("font-size:12px; color:#4A5160;")
+        size_card.v.addWidget(self.lbl_size_parts)
+        self.body.addWidget(size_card)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.btn_open = button("打开文件夹", "Secondary")
+        self.btn_open.setToolTip(str(self.pdir))
+        self.btn_open.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.pdir)))
+        )
+        btn_row.addWidget(self.btn_open)
+        btn_row.addStretch(1)
+        self.btn_clean = button("清理缓存", "Secondary")
+        self.btn_clean.clicked.connect(self._clean_cache)
+        self.btn_clean_exports = button("清理成品", "Secondary")
+        self.btn_clean_exports.clicked.connect(self._clean_exports)
+        btn_save = button("保存并关闭", "Primary")
+        btn_save.clicked.connect(self._save_and_close)
+        btn_row.addWidget(self.btn_clean)
+        btn_row.addWidget(self.btn_clean_exports)
+        btn_row.addWidget(btn_save)
+        self.body.addLayout(btn_row)
+
+        self._refresh()
+        self.adjustSize()
+
+    def _refresh(self) -> None:
+        st = projects.storage_stats(self.pid)
+        total = int(st["total_bytes"])
+        core = int(st["core_bytes"])
+        cleanable = int(st["cleanable_bytes"])
+        export_b = int(st["export_bytes"])
+        export_n = len(st.get("export_paths") or [])
+
+        self.storage_bar.set_sizes(core, cleanable, export_b)
+        self.lbl_size_total.setText(f"<b>总大小 {projects.format_bytes(total)}</b>")
+        self.lbl_size_parts.setText(
+            f"<span style='color:{StorageBarWidget.COLOR_CORE};'>●</span> 核心 {projects.format_bytes(core)}"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{StorageBarWidget.COLOR_CACHE};'>●</span> 可清理缓存 {projects.format_bytes(cleanable)}"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{StorageBarWidget.COLOR_EXPORT};'>●</span> 已导出成品 {projects.format_bytes(export_b)}"
+        )
+        if export_n > 0:
+            self.lbl_export_status.setText(_dot_html(f"已导出 {export_n} 个成品（{projects.format_bytes(export_b)}）", "#8B5CF6"))
+        else:
+            self.lbl_export_status.setText(_dot_html("未导出", "#9CA3AF"))
+
+        self.btn_clean.setEnabled(cleanable > 0)
+        self.btn_clean_exports.setEnabled(export_n > 0)
+
+    def _save_and_close(self) -> None:
+        new_title = self.edit_title.text().strip()
+        new_artist = self.edit_artist.text().strip()
+        if new_title and (new_title != self._orig_title or new_artist != self._orig_artist):
+            proj = projects.load(self.pid)
+            if isinstance(proj, dict):
+                meta = proj.setdefault("meta", {})
+                meta["title"] = new_title
+                meta["artist"] = new_artist
+                projects.save(proj)
+                self.meta_changed = True
+        self.accept()
+
+    def _clean_cache(self) -> None:
+        res = projects.cleanup_cache(self.pid)
+        freed = int(res.get("freed_bytes") or 0)
+        self._refresh()
+        self.adjustSize()
+        if freed > 0:
+            dialogs.show_info(self, "清理完成", f"已释放 {projects.format_bytes(freed)} 缓存空间。")
+        elif res.get("failed"):
+            dialogs.show_warning(self, "清理提示", "部分缓存文件正在使用中，未能全部清理。")
+
+    def _clean_exports(self) -> None:
+        st = projects.storage_stats(self.pid)
+        count = len(st.get("export_paths") or [])
+        size = int(st.get("export_bytes") or 0)
+        if count <= 0:
+            return
+        if not dialogs.ask_confirm(
+                self,
+                "清理导出成品",
+                f"确定删除该项目根目录下已导出的 {count} 个成品文件（共 {projects.format_bytes(size)}）？\n核心工程文件与字幕均会保留。",
+                ok_text="确认删除",
+                danger=True,
+        ):
+            return
+        res = projects.cleanup_exports(self.pid)
+        freed = int(res.get("freed_bytes") or 0)
+        self._refresh()
+        self.adjustSize()
+        if freed > 0:
+            dialogs.show_info(self, "清理完成", f"已删除 {res.get('removed_files', 0)} 个成品文件，释放 {projects.format_bytes(freed)}。")
+        elif res.get("failed"):
+            dialogs.show_warning(self, "清理提示", "部分成品文件正在使用中，未能全部删除。")
+
+
 class ProjectCard(QFrame):
     clicked = Signal(str)
     deleteRequested = Signal(str)
+    metaChanged = Signal()
 
     def __init__(self, item: dict):
         super().__init__()
+        self.item = dict(item)
         self.pid = item["id"]
         self.setObjectName("ProjectCard")
         self.setCursor(Qt.PointingHandCursor)
@@ -121,8 +439,16 @@ class ProjectCard(QFrame):
     def _context_menu(self, pos) -> None:
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        info = menu.addAction("项目信息")
+        menu.addSeparator()
         delete = menu.addAction("删除项目")
-        if menu.exec(self.mapToGlobal(pos)) is delete:
+        chosen = menu.exec(self.mapToGlobal(pos))
+        if chosen is info:
+            dlg = ProjectInfoDialog(self.item, self.window())
+            dlg.exec()
+            if dlg.meta_changed:
+                self.metaChanged.emit()
+        elif chosen is delete:
             self.deleteRequested.emit(self.pid)
 
     def prepare_width(self, width: int) -> None:
@@ -283,5 +609,6 @@ class HomePage(QWidget):
             card = ProjectCard(item)
             card.clicked.connect(self.openRequested.emit)
             card.deleteRequested.connect(self.deleteRequested.emit)
+            card.metaChanged.connect(self.refresh)
             self._cards.append(card)
         self._relayout()

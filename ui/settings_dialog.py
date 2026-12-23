@@ -8,12 +8,16 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QStandardItemModel
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget,
+    QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from core import assfile, colors, lyric_search, render as render_core, settings, singers, styles as style_lib, template_params
+from core import (
+    assfile, colors, lyric_search, projects, render as render_core, settings,
+    singers, styles as style_lib, template_params,
+)
 from . import dialogs
 from .color_picker import ColorPickerDialog
 from .miuix import MiuixCheckBox, MiuixComboBox, MiuixSpinBox
@@ -336,6 +340,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             "styles": 2, "bindings": 2, "functional": 2, "params": 2,
             "singers": 3,
             "render": 4,
+            "storage": 5,
         }
         self._build_content()
         self._load_from_settings()
@@ -370,6 +375,7 @@ class SettingsDialog(dialogs.MiuixDialog):
             ("⑤ 样式与模板", "样式库、轨道绑定与模板参数"),
             ("歌手管理", "全局歌手库、配色与批量导入"),
             ("⑥ 压制与导出", "默认编码器与快捷标签管理"),
+            ("存储管理", "工程占用、缓存清理与自动瘦身"),
         ]
         for idx, (title, desc) in enumerate(items):
             nav = _NavItem(idx, title, desc)
@@ -391,6 +397,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.stack.addWidget(self._build_styles_and_template_page())
         self.stack.addWidget(self._build_singers_page())
         self.stack.addWidget(self._build_render_page())
+        self.stack.addWidget(self._build_storage_page())
         main_row.addWidget(self.stack, 1)
         self.body.addLayout(main_row, 1)
 
@@ -1786,6 +1793,197 @@ class SettingsDialog(dialogs.MiuixDialog):
         self.library_name = ""
         self._reload_libraries()
 
+    # -------------------------------------------------------- 存储管理
+    def _build_storage_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(12)
+
+        summary_card = Card("存储空间概览")
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(10)
+
+        def _metric_box(label: str, color: str = "#1E2430") -> QLabel:
+            box = QFrame()
+            box.setStyleSheet(
+                "QFrame { background:#F7F8FA; border:1px solid #ECEEF3; border-radius:12px; }"
+            )
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(12, 10, 12, 10)
+            bl.setSpacing(2)
+            t = QLabel(label)
+            t.setStyleSheet("color:#7E8594; font-size:11.5px; border:none; background:transparent;")
+            v = QLabel("—")
+            v.setStyleSheet(f"color:{color}; font-size:16px; font-weight:700; border:none; background:transparent;")
+            bl.addWidget(t)
+            bl.addWidget(v)
+            stats_row.addWidget(box, 1)
+            return v
+
+        self.lbl_st_total = _metric_box("总占用")
+        self.lbl_st_core = _metric_box("核心工程文件")
+        self.lbl_st_export = _metric_box("导出成品文件")
+        self.lbl_st_cleanable = _metric_box("可清理缓存", "#1D5FD1")
+        summary_card.v.addLayout(stats_row)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(10)
+        self.chk_auto_clean_render = MiuixCheckBox("压制导出完成后自动清理该工程可重建缓存")
+        action_row.addWidget(self.chk_auto_clean_render, 1)
+        self.btn_st_refresh = button("刷新", "Secondary")
+        self.btn_st_refresh.clicked.connect(self._refresh_storage_page)
+        self.btn_st_clean_all = button("一键清理全部工程缓存", "Primary")
+        self.btn_st_clean_all.clicked.connect(self._clean_all_project_caches)
+        action_row.addWidget(self.btn_st_refresh)
+        action_row.addWidget(self.btn_st_clean_all)
+        summary_card.v.addLayout(action_row)
+        lay.addWidget(summary_card)
+
+        list_card = Card("工程占用明细")
+        self.storage_table = QTableWidget(0, 5)
+        self.storage_table.setHorizontalHeaderLabels(["工程名称", "总大小", "可清理缓存", "导出成品", "操作"])
+        self.storage_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.storage_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.storage_table.verticalHeader().setVisible(False)
+        self.storage_table.setAlternatingRowColors(False)
+        self.storage_table.setShowGrid(False)
+        hdr = self.storage_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.Fixed)
+        self.storage_table.setColumnWidth(4, 156)
+        list_card.v.addWidget(self.storage_table, 1)
+
+        tip = QLabel("清理仅移除对齐临时副本、预览代理、波形 PCM 与模板中间文件，不会删除原视频、人声/伴奏、字幕或已导出的成品。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#8A8F99; font-size:11.5px;")
+        list_card.v.addWidget(tip)
+        lay.addWidget(list_card, 1)
+        return page
+
+    def _apply_storage_to_ui(self, data: dict) -> None:
+        if hasattr(self, "chk_auto_clean_render"):
+            st_cfg = settings.load_storage(data)
+            self.chk_auto_clean_render.setChecked(bool(st_cfg.get("auto_clean_after_render", True)))
+
+    def _collect_storage(self) -> dict:
+        return {
+            "auto_clean_after_render": bool(
+                self.chk_auto_clean_render.isChecked()
+                if hasattr(self, "chk_auto_clean_render")
+                else True
+            ),
+        }
+
+    def _refresh_storage_page(self) -> None:
+        if not hasattr(self, "storage_table"):
+            return
+        rows = []
+        total_all = core_all = export_all = clean_all = 0
+        for item in projects.list_projects():
+            st = projects.storage_stats(item["id"])
+            total_all += int(st["total_bytes"])
+            core_all += int(st["core_bytes"])
+            export_all += int(st["export_bytes"])
+            clean_all += int(st["cleanable_bytes"])
+            rows.append((item, st))
+        rows.sort(key=lambda pair: int(pair[1]["total_bytes"]), reverse=True)
+
+        self.lbl_st_total.setText(projects.format_bytes(total_all))
+        self.lbl_st_core.setText(projects.format_bytes(core_all))
+        self.lbl_st_export.setText(projects.format_bytes(export_all))
+        self.lbl_st_cleanable.setText(projects.format_bytes(clean_all))
+        self.btn_st_clean_all.setEnabled(clean_all > 0)
+
+        self.storage_table.setRowCount(len(rows))
+        for r, (item, st) in enumerate(rows):
+            self.storage_table.setRowHeight(r, 38)
+            title = str(item.get("title") or item.get("id") or "未命名")
+            name_item = QTableWidgetItem(title)
+            name_item.setToolTip(str(item.get("dir") or ""))
+            self.storage_table.setItem(r, 0, name_item)
+
+            for c, key in ((1, "total_bytes"), (2, "cleanable_bytes"), (3, "export_bytes")):
+                val_item = QTableWidgetItem(projects.format_bytes(int(st[key])))
+                val_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if key == "cleanable_bytes" and int(st[key]) > 0:
+                    val_item.setForeground(QColor("#1D5FD1"))
+                self.storage_table.setItem(r, c, val_item)
+
+            btn_wrap = QWidget()
+            bl = QHBoxLayout(btn_wrap)
+            bl.setContentsMargins(6, 4, 6, 4)
+            bl.setSpacing(6)
+            bl.setAlignment(Qt.AlignCenter)
+            pid = str(item["id"])
+            btn_clean = button("清缓存", "Secondary")
+            btn_clean.setFixedHeight(26)
+            btn_clean.setEnabled(int(st["cleanable_bytes"]) > 0)
+            btn_clean.clicked.connect(lambda _=False, p=pid, t=title: self._clean_single_project_cache(p, t))
+            export_n = len(st.get("export_paths") or [])
+            export_b = int(st["export_bytes"])
+            btn_exp = button("清成品", "Secondary")
+            btn_exp.setFixedHeight(26)
+            btn_exp.setEnabled(export_n > 0)
+            btn_exp.clicked.connect(
+                lambda _=False, p=pid, t=title, n=export_n, sz=export_b: self._clean_single_project_exports(p, t, n, sz)
+            )
+            bl.addWidget(btn_clean)
+            bl.addWidget(btn_exp)
+            self.storage_table.setCellWidget(r, 4, btn_wrap)
+
+    def _clean_single_project_exports(self, pid: str, title: str, count: int, size: int) -> None:
+        if not dialogs.ask_confirm(
+                self,
+                "清理导出成品",
+                f"确定删除「{title}」已导出的 {count} 个成品文件（共 {projects.format_bytes(size)}）？\n核心工程文件与字幕均会保留。",
+                ok_text="确认删除",
+                danger=True,
+        ):
+            return
+        res = projects.cleanup_exports(pid)
+        freed = int(res.get("freed_bytes") or 0)
+        self._refresh_storage_page()
+        if freed > 0:
+            dialogs.show_info(
+                self, "清理完成",
+                f"「{title}」已删除 {res.get('removed_files', 0)} 个成品文件，释放 {projects.format_bytes(freed)}。",
+            )
+        elif res.get("failed"):
+            dialogs.show_warning(self, "清理提示", "部分成品文件正在使用中，未能全部删除。")
+
+    def _clean_single_project_cache(self, pid: str, title: str) -> None:
+        res = projects.cleanup_cache(pid)
+        freed = int(res.get("freed_bytes") or 0)
+        self._refresh_storage_page()
+        if freed > 0:
+            dialogs.show_info(
+                self, "清理完成",
+                f"「{title}」已释放 {projects.format_bytes(freed)} 缓存空间。",
+            )
+        elif res.get("failed"):
+            dialogs.show_warning(self, "清理提示", "部分缓存文件正在使用中，未能全部清理。")
+
+    def _clean_all_project_caches(self) -> None:
+        if not dialogs.ask_confirm(
+                self,
+                "一键清理全部工程缓存",
+                "将移除所有工程的对齐临时副本、预览代理、波形 PCM 与模板中间文件。\n核心工程文件、字幕与导出成品均会保留，确认继续？",
+                ok_text="立即清理",
+        ):
+            return
+        res = projects.cleanup_all_caches()
+        freed = int(res.get("freed_bytes") or 0)
+        self._refresh_storage_page()
+        dialogs.show_info(
+            self,
+            "批量清理完成",
+            f"已扫描 {res.get('projects', 0)} 个工程，共释放 {projects.format_bytes(freed)} 空间。",
+        )
+
     # -------------------------------------------------------- 读写与保存
     def _apply_general_to_ui(self, data: dict) -> None:
         self.chk_auto_sep.setChecked(bool(data.get("auto_separate_on_open", True)))
@@ -1855,6 +2053,8 @@ class SettingsDialog(dialogs.MiuixDialog):
         self._apply_params_to_ui(settings.load_template_defaults(data))
         self._apply_render_to_ui(data)
         self._apply_lyric_search_to_ui(data)
+        self._apply_storage_to_ui(data)
+        self._refresh_storage_page()
 
     @staticmethod
     def _trans_value(combo: MiuixComboBox) -> str:
@@ -1966,6 +2166,7 @@ class SettingsDialog(dialogs.MiuixDialog):
         data["style_groups"] = bindings
         data["template_defaults"] = self._collect_params()
         data["lyric_search"] = self._collect_lyric_search()
+        data["storage"] = self._collect_storage()
         settings.save(data)
         self.saved = True
         self.accept()

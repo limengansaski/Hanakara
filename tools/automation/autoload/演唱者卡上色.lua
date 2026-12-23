@@ -12,6 +12,17 @@ script_author      = "DSH"
 script_version     = "4.2"
 
 local CARD_STYLE = "演唱者"
+local NON_LYRIC_STYLES = {
+	[CARD_STYLE] = true,
+	["Intro"] = true,
+	["标题"] = true,
+	["歌手"] = true,
+	["专辑"] = true,
+	["音乐播放器"] = true,
+	["音乐播放器时间"] = true,
+	["进度条底"] = true,
+	["进度条"] = true,
+}
 -- 歌词行分轨：同一轨内的行是“接替关系”（同时刻只有一个在唱），
 -- 不同轨可以同时唱 → 显示取并集（比如 K1/K2 与 K3/K4 同唱时两个人都亮）
 local TRACKS = {
@@ -153,7 +164,9 @@ end
 
 -- ---------- 时间轴 ----------
 local function track_of(style, style_table)
-	if not style or style == "" then return nil end
+	if not style or style == "" or style == CARD_STYLE or NON_LYRIC_STYLES[style] then
+		return nil
+	end
 	for i, t in ipairs(TRACKS) do
 		if t[style] then return i end
 	end

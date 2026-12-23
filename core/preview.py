@@ -37,8 +37,8 @@ TAIL_ASS = "tail.ass"
 PROXY_NAME = "proxy.mp4"
 PROXY_META = "proxy.json"
 PROXY_VERSION = 1
-PROXY_GOP = 15
-PROXY_CRF = 21
+PROXY_GOP = 30
+PROXY_CRF = 27
 
 _VF_SCALE = (f"scale={PREVIEW_W}:{PREVIEW_H}:force_original_aspect_ratio=decrease,"
              f"pad={PREVIEW_W}:{PREVIEW_H}:(ow-iw)/2:(oh-ih)/2")

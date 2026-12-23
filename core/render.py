@@ -1448,6 +1448,14 @@ def encode(project: dict, workdir: Path, params: dict | None = None,
         except RenderError as exc:
             log("封面导出失败：" + str(exc))
             meta["cover_error"] = str(exc)
+    try:
+        if settings.load_storage().get("auto_clean_after_render", True):
+            cleaned = projects.cleanup_cache(project)
+            freed = int(cleaned.get("freed_bytes") or 0)
+            if freed > 0:
+                log(f"已自动清理工程缓存，释放 {projects.format_bytes(freed)}")
+    except Exception:  # noqa: BLE001
+        pass
     progress(100, "完成")
     total_mb = meta["total_size"] / 1048576
     log(f"压制完成：{elapsed_text(meta['elapsed_s'])} · "

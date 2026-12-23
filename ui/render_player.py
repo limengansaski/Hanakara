@@ -706,7 +706,7 @@ class RenderPlayer(QWidget):
         if not self.ass_path.is_file():
             self._set_enabled(False)
             self._set_time_label()
-            self.canvas.set_hint("生成 main.ass 后，这里可以直接播放整首成片效果")
+            self.canvas.set_hint("点击应用模板后可在此观看视频")
             return
         info = preview.media_info(self.media)
         self._duration = int(info.get("duration_ms") or 0)

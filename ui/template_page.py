@@ -594,13 +594,6 @@ class TemplatePage(QWidget):
         buttons.addWidget(self.btn_translation_cancel, 1)
         buttons.addWidget(self.btn_translation_apply, 1)
         tlay.addLayout(buttons)
-
-        self.translation_status = QLabel("当前工程未导入翻译")
-        self.translation_status.setObjectName("TransStatus")
-        self.translation_status.setWordWrap(True)
-        self.translation_status.setMinimumHeight(26)
-        self.translation_status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        tlay.addWidget(self.translation_status)
         self.tool_stack.addWidget(trans_page)
 
         # Page 1: 特效（入场渐变 + 演唱者显示卡）
@@ -1880,27 +1873,7 @@ class TemplatePage(QWidget):
             pass
 
     def _refresh_translation_status(self) -> None:
-        if not self.project:
-            self.translation_status.setText("打开工程后可用")
-            return
-        count = template.translation_line_count(self.project)
-        cfg = self.project.get("translation") or {}
-        enabled = self.translation_toggle.isChecked()
-        applied = bool(cfg.get("applied", False))
-        if count <= 0:
-            self.translation_status.setText("当前工程未导入翻译")
-        elif not enabled:
-            suffix = "，main.ass 仍含翻译" if applied else ""
-            self.translation_status.setText(
-                f"翻译已关闭 · 原文 {count} 行{suffix}")
-        elif applied:
-            self.translation_status.setText(f"翻译已加载：{count} 行")
-        else:
-            self.translation_status.setText(f"翻译原文：{count} 行 · 未应用")
-        self.translation_status.setToolTip(
-            self.translation_status.text()
-            + "\n翻译原文会保留在「导入歌词」页，取消应用不会删除它")
-        if hasattr(self, "btn_translation"):
+        if self.project and hasattr(self, "btn_translation"):
             self._sync_ruby_source_ui()
 
     def _on_translation_toggled(self, _checked: bool) -> None:
@@ -1910,11 +1883,6 @@ class TemplatePage(QWidget):
 
     def _on_translation_speed_changed(self, _value: int) -> None:
         self._save_translation_project()
-        if self.project and (self.project.get("translation") or {}).get("applied"):
-            self.translation_status.setText(
-                f"渐变速度已改为 {self.translation_speed.value()}"
-                f"，每字 k{self.translation_speed.value()}，"
-                "点击「应用翻译」生效")
 
     def _on_translation_auto_changed(self, _checked: bool) -> None:
         self._save_translation_project()
@@ -1925,20 +1893,16 @@ class TemplatePage(QWidget):
             return
         if not self.translation_toggle.isChecked():
             self.notified.emit("先启用翻译")
-            self.translation_status.setText("翻译已关闭，请先点「启用翻译」")
             return
         count = template.translation_line_count(self.project)
         if count <= 0:
-            self.translation_status.setText("当前工程未导入翻译")
             self.notified.emit("当前工程没有翻译内容，请先在「导入歌词」页填写翻译")
             return
         main_path = projects.workdir(self.project) / "main.ass"
         if not main_path.is_file():
-            self.translation_status.setText("还没有 main.ass，请先应用模板")
             self.notified.emit("还没有 main.ass：请先点击「应用模板」")
             return
         try:
-            self.translation_status.setText("正在按模板渲染翻译…")
             self.status_msg.setText("正在渲染翻译轨…")
             self.status_msg.setStyleSheet("color:#2A6BDB; font-size:11px;")
             QApplication.processEvents()
@@ -1951,23 +1915,17 @@ class TemplatePage(QWidget):
                 QApplication.restoreOverrideCursor()
         except template.TemplateError as exc:
             self.notified.emit(str(exc))
-            self.translation_status.setText(str(exc))
             return
         except Exception as exc:  # noqa: BLE001
             self.notified.emit(f"应用翻译失败：{exc}")
-            self.translation_status.setText(f"应用翻译失败：{exc}")
             return
         self._save_translation_project(applied=bool(meta.get("applied")))
         if self.result is not None:
             self.result["translation"] = meta
         self.player.reload()
         if not meta.get("applied"):
-            self.translation_status.setText("没有可应用的翻译行")
             self.notified.emit("没有可应用的翻译行，请检查翻译是否按行对应原词")
             return
-        self.translation_status.setText(
-            f"翻译已加载：{meta.get('rows', 0)} 行 · "
-            f"k{meta.get('k_cs', 3)}")
         self.status_hint.setText(
             f"翻译已应用：{meta.get('rows', 0)} 行 · 每字 k{meta.get('k_cs', 3)}")
         self.status_msg.setText("翻译已应用到 main.ass")
@@ -1982,7 +1940,6 @@ class TemplatePage(QWidget):
             return
         main_path = projects.workdir(self.project) / "main.ass"
         if not main_path.is_file():
-            self.translation_status.setText("还没有 main.ass")
             self.notified.emit("还没有 main.ass，无需取消翻译")
             return
         removed = template.remove_translations(projects.workdir(self.project))
@@ -1992,7 +1949,6 @@ class TemplatePage(QWidget):
                 "applied": False, "rows": 0, "removed": removed,
                 "styles": [], "fallback_styles": []}
         self.player.reload()
-        self.translation_status.setText("已取消翻译 · 翻译原文保留")
         self.status_hint.setText("已取消翻译：从 main.ass 移除翻译轨，原文保留")
         self.status_msg.setText("已取消翻译")
         self.status_msg.setStyleSheet("color:#8A909C; font-size:11px;")
@@ -2572,10 +2528,6 @@ class TemplatePage(QWidget):
         trans = meta.get("translation") or {}
         self._save_translation_project(applied=bool(trans.get("applied")))
         self._refresh_translation_status()
-        if trans.get("applied"):
-            self.translation_status.setText(
-                f"翻译已加载：{trans.get('rows', 0)} 行 · "
-                f"k{trans.get('k_cs', 3)}")
         self.finished.emit(payload)
         # 让工程记住实际使用的模板；「默认模板」可能随模板库更新而变化。
         self.templateChanged.emit(str(self.template_path))
