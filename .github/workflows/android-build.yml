@@ -2,7 +2,7 @@ name: Build Hanakara Android APK
 
 on:
   push:
-    branches: [ main, master, android* ]
+    branches: [ main, master, Android* ]
     paths:
       - 'android/**'
       - 'core/**'
