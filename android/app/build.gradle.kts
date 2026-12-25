@@ -22,6 +22,10 @@ tasks.named("preBuild") {
     dependsOn(syncHanakaraCore)
 }
 
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }.configureEach {
+    dependsOn(syncHanakaraCore)
+}
+
 android {
     namespace = "com.hanakara.android"
     compileSdk = 35
